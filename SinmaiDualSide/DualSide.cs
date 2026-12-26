@@ -60,6 +60,7 @@ internal static class DualSide
         AsyncCueSheet.Install(h);
         NotesListCache.Install(h);
         PreparedCards.Install(h);
+        DeferredDestroy.Install(h);
         MusicClock.Install(h);
         SideChoice.Install(h);
         FreedomForTwo.Install(h);
@@ -246,6 +247,7 @@ internal static class DualSide
         if (!InSong(0) && !InSong(1))
         {
             FlushPendingCleanup();
+            DeferredDestroy.StepCleanup();
             PreparedCards.StepDualPool();
         }
         if (!Seeded) { Choice(); return; }
@@ -515,6 +517,7 @@ internal static class DualSide
     private static void OnQuit()
     {
         PreparedCards.ReportStats();
+        DeferredDestroy.Shutdown();
         AsyncCueSheet.Shutdown();
         Fold();
     }

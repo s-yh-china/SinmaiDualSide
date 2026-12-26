@@ -95,6 +95,8 @@ internal static class StallProbe
         Watch(typeof(NotesListManager), "CreateScore");
         Watch(typeof(MusicSelectMonitor), "Initialize");
         Watch(typeof(MusicSelectMonitor), "OnStartMusicSelect");
+        WatchAll(typeof(MusicSelectMonitor), "SetUpperMusicInfo");
+        WatchAll(AccessTools.Field(typeof(MusicSelectMonitor), "_genreTabController")?.FieldType, "SortType2Genre");
         Watch(typeof(DaisyChainList), "Initialize", Type.EmptyTypes);
         Watch(typeof(MusicSelectChainList), "DeployMusicList");
         Watch(typeof(GenreSelectChainList), "DeployGenreList");
@@ -112,7 +114,10 @@ internal static class StallProbe
         Watch(typeof(GameCtrl), "CreateNoteLuncher");
         Watch(typeof(NotesReader), "Load");
         Watch(typeof(SoundManager), "MusicPrepare");
+        Watch(typeof(SoundManager), "PlayExecute");
         Watch(typeof(SoundCtrl), "LoadCueSheet");
+        Watch(typeof(SoundCtrl), "Play", new[] { typeof(SoundCtrl.PlaySetting) });
+        Watch(typeof(SoundCtrl), "Execute");
         Watch(typeof(MovieController), "CreateMoviePlayer");
         Watch(typeof(MovieController), "SetMusicMovie");
         Watch(typeof(SpecialEffectManager), "Initialize");

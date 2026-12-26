@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -10,10 +11,13 @@ using Object = UnityEngine.Object;
 
 namespace SinmaiDualSide;
 
-// Pre-instantiates fresh inactive chain cards during calm non-song frames so song select opens without stalling.
+// Pre-instantiates and pre-awakes standby chain cards on calm non-song frames so song select opens without stalling.
 internal static class PreparedCards
 {
-    private const int PerTemplateCap = 64;
+    private const int PerTemplateCap = 128;
+    private const int MaxPerFrame = 6;
+    private const double FrameBudgetMs = 2.5;
+    private static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
 
     private static readonly Dictionary<int, Queue<ChainObject>> Slots = new();
     private static readonly List<ChainObject> DualTemplates = new();
@@ -31,6 +35,14 @@ internal static class PreparedCards
         var site = AccessTools.DeclaredMethod(typeof(DaisyChainList), "Initialize", Type.EmptyTypes);
         if (site == null || site.ReturnType != typeof(void)) return;
         h.Patch(site, transpiler: new HarmonyMethod(typeof(PreparedCards), nameof(UseStandby)));
+        h.Patch(AccessTools.Method(typeof(ChainObject), nameof(ChainObject.SetChainActive), new[] { typeof(bool) }),
+            postfix: new HarmonyMethod(typeof(PreparedCards), nameof(EnsureActiveWhenShown)));
+    }
+
+    private static void EnsureActiveWhenShown(ChainObject __instance, bool isActive)
+    {
+        if (isActive && __instance != null && !__instance.gameObject.activeSelf)
+            __instance.gameObject.SetActive(true);
     }
 
     private static IEnumerable<CodeInstruction> UseStandby(IEnumerable<CodeInstruction> original)
@@ -98,8 +110,10 @@ internal static class PreparedCards
         if (DualTemplates.Count == 0) return;
         if (_staging == null)
         {
+            // Keep staging active off-screen so nested Awake() work runs during calm frames, then deactivate each card.
             _staging = new GameObject("SinmaiDualSide.StandbyCards");
-            _staging.SetActive(false);
+            _staging.transform.position = new Vector3(100000f, 100000f, 0f);
+            _staging.transform.localScale = Vector3.zero;
             Object.DontDestroyOnLoad(_staging);
         }
         MelonLogger.Msg($"[DualSide] PreparedCards armed: {DualTemplates.Count} templates (cap={PerTemplateCap})");
@@ -108,16 +122,20 @@ internal static class PreparedCards
     internal static void StepDualPool()
     {
         if (!_enabled || DualTemplates.Count == 0 || _staging == null || Time.unscaledDeltaTime > 0.018f) return;
+        long start = Stopwatch.GetTimestamp();
         int made = 0;
-        for (int n = 0; n < DualTemplates.Count && made < 2; n++)
+        for (int n = 0; n < DualTemplates.Count * 2 && made < MaxPerFrame; n++)
         {
             var tpl = DualTemplates[_dualTemplateCursor++ % DualTemplates.Count];
             if (tpl == null) continue;
             int id = tpl.GetInstanceID();
             if (!Slots.TryGetValue(id, out var q)) { q = new Queue<ChainObject>(PerTemplateCap); Slots[id] = q; }
             if (q.Count >= PerTemplateCap) continue;
-            q.Enqueue(Object.Instantiate(tpl, _staging.transform));
+            var item = Object.Instantiate(tpl, _staging.transform);
+            item.gameObject.SetActive(false);
+            q.Enqueue(item);
             made++;
+            if ((Stopwatch.GetTimestamp() - start) * MsPerTick >= FrameBudgetMs) break;
         }
     }
 
