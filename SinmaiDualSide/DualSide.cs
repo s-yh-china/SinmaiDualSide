@@ -61,7 +61,6 @@ internal static class DualSide
         NotesListCache.Install(h);
         PreparedCards.Install(h);
         MusicClock.Install(h);
-        SideRest.Install(h);
         SideChoice.Install(h);
         FreedomForTwo.Install(h);
 
@@ -203,7 +202,7 @@ internal static class DualSide
 
     private static class Hitches
     {
-        private sealed class Song { internal int Frames, Over25, Over50, Over100, Hit; internal string[] At = new string[8]; internal float[] Ms = new float[8]; }
+        private sealed class Song { internal int Frames, Over25, Over50, Over100; internal string[] At = new string[8]; internal float[] Ms = new float[8]; }
         private static readonly Song[] Playing = new Song[2];
 
         internal static void Frame(float ms)
@@ -217,7 +216,7 @@ internal static class DualSide
                 song.Frames++;
                 if (ms <= 25f) continue;
                 song.Over25++;
-                if (ms > 50f) { song.Over50++; song.Hit += SideRest.Hit(side, ms); }
+                if (ms > 50f) song.Over50++;
                 if (ms > 100f) song.Over100++;
                 int least = 0;
                 for (int i = 1; i < song.Ms.Length; i++) if (song.Ms[i] < song.Ms[least]) least = i;
@@ -232,7 +231,7 @@ internal static class DualSide
             Array.Sort(song.Ms, song.At);
             var worst = new List<string>();
             for (int i = song.Ms.Length - 1; i >= 0 && song.Ms[i] > 0; i--) worst.Add($"{song.Ms[i]:0}ms({song.At[i]})");
-            MelonLogger.Msg($"[DualSide] {side + 1}P song: frames={song.Frames} over25={song.Over25} over50={song.Over50} over100={song.Over100} notesDuringOver50={song.Hit} worst={string.Join(" ", worst.ToArray())}");
+            MelonLogger.Msg($"[DualSide] {side + 1}P song: frames={song.Frames} over25={song.Over25} over50={song.Over50} over100={song.Over100} worst={string.Join(" ", worst.ToArray())}");
         }
     }
 
@@ -250,7 +249,6 @@ internal static class DualSide
             PreparedCards.StepDualPool();
         }
         if (!Seeded) { Choice(); return; }
-        SideRest.Frame(Time.unscaledDeltaTime * 1000f);
         Hitches.Frame(Time.unscaledDeltaTime * 1000f);
         _flowB.Update();
         if (_failed) Restart();
@@ -531,7 +529,6 @@ internal static class DualSide
         if (credit) _state.HandBack();
         Seeded = false;
         _readerOwner = -1;
-        SideRest.Forget();
         _flowB = null;
         _noGc[0] = false;
         Join();
