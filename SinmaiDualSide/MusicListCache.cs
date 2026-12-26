@@ -4,6 +4,7 @@ using System.Reflection;
 using HarmonyLib;
 using MAI2.Util;
 using Manager;
+using Manager.UserDatas;
 using MelonLoader;
 using Process;
 using Type = System.Type;
@@ -72,6 +73,40 @@ internal static class MusicListCache
             postfix: new HarmonyMethod(typeof(MusicListCache), nameof(Invalidate)));
         h.Patch(AccessTools.Method(typeof(EntryProcess), "OnStart"),
             postfix: new HarmonyMethod(typeof(MusicListCache), nameof(Invalidate)));
+        h.Patch(AccessTools.Method(typeof(GhostManager), nameof(GhostManager.GetGhostToEnum)),
+            prefix: new HarmonyMethod(typeof(MusicListCache), nameof(SafeGetGhostToEnum)));
+    }
+
+    // Guards against stale or mod-altered GhostTarget indices exceeding current GhostManager list bounds.
+    private static bool SafeGetGhostToEnum(GhostManager __instance, GhostManager.GhostTarget target, ref UserGhost __result)
+    {
+        if (__instance == null) return true;
+        int t = (int)target;
+        if (t is >= (int)GhostManager.GhostTarget.MapGhost1_1P and <= (int)GhostManager.GhostTarget.MapGhost3_1P)
+        {
+            var list = __instance.GetMapGhostList(0);
+            int idx = t - (int)GhostManager.GhostTarget.MapGhost1_1P;
+            if (list == null || idx >= list.Count) { __result = null; return false; }
+        }
+        else if (t is >= (int)GhostManager.GhostTarget.MapGhost1_2P and <= (int)GhostManager.GhostTarget.MapGhost3_2P)
+        {
+            var list = __instance.GetMapGhostList(1);
+            int idx = t - (int)GhostManager.GhostTarget.MapGhost1_2P;
+            if (list == null || idx >= list.Count) { __result = null; return false; }
+        }
+        else if (t is >= (int)GhostManager.GhostTarget.VsGhost1_1P and <= (int)GhostManager.GhostTarget.VsGhost15_1P)
+        {
+            var list = __instance.GetVsGhostList(0);
+            int idx = t - (int)GhostManager.GhostTarget.VsGhost1_1P;
+            if (list == null || idx >= list.Count) { __result = null; return false; }
+        }
+        else if (t is >= (int)GhostManager.GhostTarget.VsGhost1_2P and <= (int)GhostManager.GhostTarget.VsGhost15_2P)
+        {
+            var list = __instance.GetVsGhostList(1);
+            int idx = t - (int)GhostManager.GhostTarget.VsGhost1_2P;
+            if (list == null || idx >= list.Count) { __result = null; return false; }
+        }
+        return true;
     }
 
     private static void Invalidate()
@@ -98,7 +133,12 @@ internal static class MusicListCache
         bool openRating = GameManager.IsPassEffectOpenRatingFolder != null && side < GameManager.IsPassEffectOpenRatingFolder.Length && GameManager.IsPassEffectOpenRatingFolder[side];
         object u1 = _utage1PField?.GetValue(proc);
         object u2 = _utage2PField?.GetValue(proc);
-        return $"{baseKey}|{favCount}|{rateCount}|{openRating}|{u1}|{u2}";
+        var gm = Singleton<GhostManager>.Instance;
+        int vsCnt = gm?.GetVsGhostList(side)?.Count ?? 0;
+        int mapCnt = gm?.GetMapGhostList(side)?.Count ?? 0;
+        var boss = gm?.GetBossGhostList(side);
+        ulong bossId = boss != null && boss.IsUsed ? boss.Id : 0UL;
+        return $"{baseKey}|{favCount}|{rateCount}|{openRating}|{u1}|{u2}|{vsCnt}|{mapCnt}|{bossId}";
     }
 
     private static bool BeforeRegisterMusic(MusicSelectProcess __instance)

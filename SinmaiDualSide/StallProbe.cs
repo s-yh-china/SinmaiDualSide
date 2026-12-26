@@ -55,8 +55,9 @@ internal static class StallProbe
     internal static void Install(HarmonyLib.Harmony h)
     {
         bool benchPresent = File.Exists(Path.Combine(MelonEnvironment.ModsDirectory, "SinmaiDualSide.Bench.dll"));
+        bool flagPresent = File.Exists(Path.Combine(MelonEnvironment.UserDataDirectory, "SinmaiDualSide", "probe.enable"));
         bool envEnabled = string.Equals(Environment.GetEnvironmentVariable("SINMAI_DUALSIDE_PROBE"), "1", StringComparison.Ordinal);
-        if (!benchPresent && !envEnabled) return;
+        if (!benchPresent && !flagPresent && !envEnabled) return;
         _active = true;
 
         var pre = new HarmonyMethod(typeof(StallProbe), nameof(Enter)) { priority = Priority.First };
@@ -122,8 +123,10 @@ internal static class StallProbe
         Watch(typeof(TrackStartMonitor), "Initialize");
 
         Watch(typeof(GameProcess), "OnStart");
+        Watch(typeof(GameProcess), "OnUpdate");
         Watch(typeof(GameProcess), "OnRelease");
         Watch(typeof(GameMonitor), "Initialize");
+        Watch(typeof(GameSpritePreLoader), "Awake");
         Watch(typeof(GameCtrl), "Initialize");
         Watch(typeof(GameCtrl), "CreateNotePool");
         Watch(typeof(GameCtrl), "CreateNoteLuncher");
@@ -139,6 +142,9 @@ internal static class StallProbe
         WatchAll(AccessTools.Field(typeof(MusicSelectMonitor), "_connectMatchingController")?.FieldType, "Initialize", "ConnectMatching.Initialize");
         Watch(typeof(MovieController), "CreateMoviePlayer");
         Watch(typeof(MovieController), "SetMusicMovie");
+        Watch(typeof(MovieController), "SetMovieFile");
+        Watch(typeof(MovieController), "Play");
+        Watch(typeof(WebCamManager), "PlayOnly");
         Watch(typeof(SpecialEffectManager), "Initialize");
         Watch(typeof(SpecialEffectManager), "InitializeEffect");
 

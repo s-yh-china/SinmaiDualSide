@@ -109,9 +109,20 @@ internal static class DualSide
             h.Patch(Of(type, "OnStart", Type.EmptyTypes), transpiler: Hook(nameof(PoliteCollection)));
         h.Patch(Of(typeof(MAI2System.SystemConfig), "unloadUnusedAndGC", Type.EmptyTypes),
             prefix: Hook(nameof(BeforeUnloadUnusedAndGC)), postfix: Hook(nameof(AfterUnloadUnusedAndGC)));
+        h.Patch(Of(typeof(Monitor.CommonMonitor), nameof(Monitor.CommonMonitor.RequestAppealFrame)),
+            prefix: Hook(nameof(SuppressAppealWhileBothActive)));
 
         Enabled = true;
         MelonLogger.Msg("[DualSide] Ready");
+    }
+
+    // Hides single-player submonitor appeal banners while split and the other side is actively in use.
+    private static void SuppressAppealWhileBothActive(ref DB.OptionAppealID appealId)
+    {
+        if (!Seeded || Current is not (0 or 1)) return;
+        var other = SidePhaseTracker.PhaseOf(1 - Current);
+        if (other != SidePhase.Attract && other != SidePhase.Boot)
+            appealId = DB.OptionAppealID.OFF;
     }
 
     private static void ShowBoth()
