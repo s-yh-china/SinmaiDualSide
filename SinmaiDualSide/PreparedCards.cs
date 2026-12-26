@@ -30,8 +30,6 @@ internal static class PreparedCards
     private static FieldInfo _source, _decoration;
     private static FieldInfo _viewTransformField, _spotArrayField, _animSpotArrayField, _scrollCardField;
     private static FieldInfo _chainObjectListField, _separateObjectListField;
-    private static FieldInfo _menuObjectListField;
-    private static FieldInfo _monMusicListField, _monMenuListField, _monGenreListField;
     private static int _dualTemplateCursor;
     private static int _hits, _misses;
 
@@ -45,10 +43,6 @@ internal static class PreparedCards
         _scrollCardField = AccessTools.Field(typeof(DaisyChainList), "ScrollChainCard");
         _chainObjectListField = AccessTools.Field(typeof(DaisyChainList), "ChainObjectList");
         _separateObjectListField = AccessTools.Field(typeof(DaisyChainList), "SeparateObjectList");
-        _menuObjectListField = AccessTools.Field(typeof(MenuCardObject), "_menuObjectList");
-        _monMusicListField = AccessTools.Field(typeof(MusicSelectMonitor), "_musicChainList");
-        _monMenuListField = AccessTools.Field(typeof(MusicSelectMonitor), "_menuChainList");
-        _monGenreListField = AccessTools.Field(typeof(MusicSelectMonitor), "_genreChainList");
         if (_source?.FieldType != typeof(ChainObject) || _decoration?.FieldType != typeof(SeparateBaseChainObject)) return;
         var site = AccessTools.DeclaredMethod(typeof(DaisyChainList), "Initialize", Type.EmptyTypes);
         if (site == null || site.ReturnType != typeof(void)) return;
@@ -57,27 +51,6 @@ internal static class PreparedCards
             transpiler: new HarmonyMethod(typeof(PreparedCards), nameof(UseStandby)));
         h.Patch(AccessTools.Method(typeof(ChainObject), nameof(ChainObject.SetChainActive), new[] { typeof(bool) }),
             postfix: new HarmonyMethod(typeof(PreparedCards), nameof(EnsureActiveWhenShown)));
-        if (_chainObjectListField != null && _menuObjectListField != null)
-        {
-            h.Patch(AccessTools.Method(typeof(MenuChainList), nameof(MenuChainList.Deploy)),
-                prefix: new HarmonyMethod(typeof(PreparedCards), nameof(BeforeMenuDeploy)));
-        }
-        h.Patch(AccessTools.Method(typeof(MusicSelectChainList), nameof(MusicSelectChainList.DeployMusicList)),
-            prefix: new HarmonyMethod(typeof(PreparedCards), nameof(RestoreScale)));
-        h.Patch(AccessTools.Method(typeof(MusicSelectMonitor), nameof(MusicSelectMonitor.ViewUpdate)),
-            postfix: new HarmonyMethod(typeof(PreparedCards), nameof(StepWarmActiveCards)));
-    }
-
-    private static void RestoreScale(DaisyChainList __instance)
-    {
-        if (__instance != null && __instance.transform.localScale == Vector3.zero)
-            __instance.transform.localScale = Vector3.one;
-    }
-
-    private static void BeforeMenuDeploy(MenuChainList __instance)
-    {
-        RestoreScale(__instance);
-        TrimInactiveMenuCards(__instance);
     }
 
     private static bool SkipAlreadyInitializedList(DaisyChainList __instance)
@@ -140,94 +113,10 @@ internal static class PreparedCards
         return cards.Count >= 11;
     }
 
-    private static bool IsChainVisible(DaisyChainList list) =>
-        list != null && list.gameObject.activeInHierarchy && list.transform.localScale != Vector3.zero && list.IsListEnable;
-
-    // Progressively activates 1 hidden standby card every 2nd calm frame (Genre -> Music -> Menu) off-scale without colliding with ProgressiveDeploy.
-    private static void StepWarmActiveCards(MusicSelectMonitor __instance)
-    {
-        if (!DualSide.Seeded || __instance == null || !__instance.IsActive()) return;
-        if (ProgressiveDeploy.LastWorkFrame == Time.frameCount || Time.unscaledDeltaTime > 0.017f || (Time.frameCount & 1) != 0) return;
-        var genreList = _monGenreListField?.GetValue(__instance) as DaisyChainList;
-        var musicList = _monMusicListField?.GetValue(__instance) as DaisyChainList;
-        var menuList = _monMenuListField?.GetValue(__instance) as MenuChainList;
-
-        // First priority: wake Genre cards during the 0.5s PlayCoroutine fade-in before DeployGenreList runs.
-        if (genreList != null && !IsChainVisible(genreList))
-        {
-            if (!genreList.gameObject.activeSelf)
-            {
-                genreList.transform.localScale = Vector3.zero;
-                genreList.gameObject.SetActive(true);
-            }
-            if (WakeOneCard(genreList, 11, trimMenu: false)) return;
-        }
-
-        // Second priority: wake Music cards off-scale while browsing Genre.
-        if (musicList != null && !IsChainVisible(musicList))
-        {
-            if (!musicList.gameObject.activeSelf)
-            {
-                musicList.transform.localScale = Vector3.zero;
-                musicList.gameObject.SetActive(true);
-            }
-            if (WakeOneCard(musicList, 11, trimMenu: false)) return;
-        }
-
-        // Third priority: wake trimmed Menu cards off-scale while browsing Music.
-        if (menuList != null && !IsChainVisible(menuList))
-        {
-            if (!menuList.gameObject.activeSelf)
-            {
-                TrimInactiveMenuCards(menuList);
-                menuList.transform.localScale = Vector3.zero;
-                menuList.gameObject.SetActive(true);
-            }
-            WakeOneCard(menuList, 6, trimMenu: true);
-        }
-    }
-
-    private static bool WakeOneCard(DaisyChainList list, int maxCount, bool trimMenu)
-    {
-        if (_chainObjectListField?.GetValue(list) is not List<ChainObject> cards || cards.Count == 0) return false;
-        int limit = Math.Min(maxCount, cards.Count);
-        for (int i = 0; i < limit; i++)
-        {
-            var card = cards[i];
-            if (card == null || card.gameObject.activeSelf) continue;
-            if (trimMenu && card is MenuCardObject mc && _menuObjectListField?.GetValue(mc) is List<GameObject> pages)
-            {
-                for (int j = 0; j < pages.Count; j++)
-                    if (j != i && pages[j] != null && pages[j].activeSelf) pages[j].SetActive(false);
-            }
-            card.SetChainActive(false);
-            card.gameObject.SetActive(true);
-            return true;
-        }
-        return false;
-    }
-
     private static void EnsureActiveWhenShown(ChainObject __instance, bool isActive)
     {
         if (isActive && __instance != null && !__instance.gameObject.activeSelf)
             __instance.gameObject.SetActive(true);
-    }
-
-    // Disables the 5 unused sub-pages on inactive MenuCardObjects before GetChain activates them, cutting 5/6 of UI wake cost.
-    private static void TrimInactiveMenuCards(MenuChainList __instance)
-    {
-        if (_chainObjectListField.GetValue(__instance) is not List<ChainObject> list) return;
-        int limit = Math.Min(6, list.Count);
-        for (int i = 0; i < limit; i++)
-        {
-            if (list[i] is not MenuCardObject card || card.gameObject.activeSelf) continue;
-            if (_menuObjectListField.GetValue(card) is not List<GameObject> pages) continue;
-            for (int j = 0; j < pages.Count; j++)
-            {
-                if (j != i && pages[j] != null && pages[j].activeSelf)
-                    pages[j].SetActive(false);
-            }
-        }
     }
 
     private static IEnumerable<CodeInstruction> UseStandby(IEnumerable<CodeInstruction> original)

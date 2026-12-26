@@ -38,8 +38,10 @@ internal static class AsyncCueSheet
     private static FieldInfo _acbsField;
     private static Type _acbObjType;
     private static FieldInfo _acbField;
+    private static MethodInfo _loadMethod;
     private static MethodInfo _playMethod;
     private static bool _replaying;
+    private static bool _syncFallback;
     private static int _asyncComplete, _asyncError, _cacheHits, _deferredPlays;
 
     internal static void Install(HarmonyLib.Harmony h)
@@ -47,15 +49,16 @@ internal static class AsyncCueSheet
         _acbsField = AccessTools.Field(typeof(SoundCtrl), "_acbs");
         _acbObjType = typeof(SoundCtrl).GetNestedType("AcbObj", BindingFlags.NonPublic);
         _acbField = _acbObjType == null ? null : AccessTools.Field(_acbObjType, "Acb");
+        _loadMethod = AccessTools.Method(typeof(SoundCtrl), "LoadCueSheet", new[] { typeof(int), typeof(string) });
         _playMethod = AccessTools.Method(typeof(SoundCtrl), "Play", new[] { typeof(SoundCtrl.PlaySetting) });
-        if (_acbsField == null || _acbObjType == null || _acbField == null || _playMethod == null)
+        if (_acbsField == null || _acbObjType == null || _acbField == null || _loadMethod == null || _playMethod == null)
         {
             MelonLogger.Warning("[DualSide] AsyncCueSheet fields missing; disabled");
             return;
         }
 
         // Priority.Low so SideSound remaps AcbID / PlayerID before we inspect them.
-        h.Patch(AccessTools.Method(typeof(SoundCtrl), "LoadCueSheet", new[] { typeof(int), typeof(string) }),
+        h.Patch(_loadMethod,
             prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(BeforeLoad)) { priority = Priority.Low });
         h.Patch(AccessTools.Method(typeof(SoundCtrl), "UnloadCueSheet", new[] { typeof(int) }),
             prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(BeforeUnload)) { priority = Priority.Low });
@@ -139,6 +142,7 @@ internal static class AsyncCueSheet
 
     private static bool BeforeLoad(SoundCtrl __instance, int id, string filePath, ref bool __result)
     {
+        if (_syncFallback) return true;
         var acbs = Acbs(__instance);
         var slot = Slot(id);
 
@@ -152,8 +156,9 @@ internal static class AsyncCueSheet
             return true;
         }
 
-        // Same cue sheet already loaded and ready: 0 ms cache hit.
-        if (!slot.Loading && string.Equals(slot.LoadedPath, filePath, StringComparison.Ordinal) && acbs.Contains(id))
+        // Same cue sheet already loaded and available: 0 ms cache hit.
+        if (!slot.Loading && string.Equals(slot.LoadedPath, filePath, StringComparison.Ordinal) && acbs.Contains(id)
+            && _acbField.GetValue(acbs[id]) is CriAtomExAcb liveAcb && liveAcb.isAvailable)
         {
             _cacheHits++;
             __result = true;
@@ -321,10 +326,23 @@ internal static class AsyncCueSheet
             var setting = slot.PendingPlay;
             int targetSide = slot.PendingSide;
             slot.HasPendingPlay = false;
-            if (acb == null) continue;
+
+            int was = DualSide.Switch(targetSide);
+            if (acb == null && !string.IsNullOrEmpty(path))
+            {
+                // Fallback to stock synchronous LoadCueSheet if async load failed so GameProcess never hangs on MusicPrepare.
+                _syncFallback = true;
+                try
+                {
+                    MelonLogger.Warning($"[DualSide] Sync fallback LoadCueSheet: acbId={kv.Key} path={path}");
+                    _loadMethod.Invoke(__instance, new object[] { kv.Key, path });
+                    slot.LoadedPath = path;
+                }
+                catch (Exception ex) { MelonLogger.Warning($"[DualSide] Sync fallback failed: {ex.Message}"); }
+                finally { _syncFallback = false; }
+            }
 
             _deferredPlays++;
-            int was = DualSide.Switch(targetSide);
             _replaying = true;
             try { _playMethod.Invoke(__instance, new object[] { setting }); }
             catch (Exception ex) { MelonLogger.Warning($"[DualSide] Deferred Play failed: {ex.Message}"); }

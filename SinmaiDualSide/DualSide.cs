@@ -64,7 +64,6 @@ internal static class DualSide
         PreparedCards.Install(h);
         PreparedGamePool.Install(h);
         StagedStart.Install(h);
-        ProgressiveDeploy.Install(h);
         DeferredDestroy.Install(h);
         MusicClock.Install(h);
         SideChoice.Install(h);
@@ -554,7 +553,6 @@ internal static class DualSide
         PreparedGamePool.ReportStats();
         MusicListCache.ReportStats();
         StagedStart.ReportStats();
-        ProgressiveDeploy.ReportStats();
         DeferredDestroy.Shutdown();
         AsyncCueSheet.Shutdown();
         Fold();

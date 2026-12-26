@@ -32,10 +32,9 @@ internal static class StagedStart
     private static readonly MethodInfo CreateMonitorMethod = AccessTools.Method(typeof(ProcessBase), "CreateInstanceAndSetParent", new[] { typeof(GameObject), typeof(Transform) });
 
     private static readonly FieldInfo GameCtrlPrefabField = AccessTools.Field(typeof(GameMonitor), "GameContrullerPrefub");
-    private static readonly FieldInfo GameCtrlMonIdxField = AccessTools.Field(typeof(GameCtrl), "monitorIndex");
-    private static readonly FieldInfo GameCtrlModeField = AccessTools.Field(typeof(GameCtrl), "GameMode");
-    private static readonly FieldInfo GameMonIdxField = AccessTools.Field(typeof(MonitorBase), "monitorIndex");
-    private static readonly FieldInfo GameMonNoteMngField = AccessTools.Field(typeof(GameMonitor), "NoteMng");
+    private static readonly FieldInfo GameSeqField = AccessTools.Field(typeof(GameProcess), "_sequence");
+    private static readonly FieldInfo GameMovieField = AccessTools.Field(typeof(GameProcess), "_gameMovie");
+    private static readonly FieldInfo GameMonitorsField = AccessTools.Field(typeof(GameProcess), "_monitors");
 
     private static readonly FieldInfo ResultBgCanvasField = AccessTools.Field(typeof(ResultMonitor), "_backgroundCanvasObject");
     private static readonly FieldInfo ResultMainField = AccessTools.Field(typeof(MonitorBase), "Main");
@@ -48,7 +47,6 @@ internal static class StagedStart
     private static readonly FieldInfo MsNationalObjField = AccessTools.Field(typeof(MusicSelectMonitor), "_nationalDataObject");
     private static readonly MethodInfo MsInitRivalMethod = AccessTools.Method(typeof(MusicSelectMonitor), "InitRivalScore");
     private static readonly MethodInfo MsInitNationalMethod = AccessTools.Method(typeof(MusicSelectMonitor), "InitNationalDataObject");
-    private static readonly MethodInfo GameIsPartyPlayMethod = AccessTools.Method(typeof(GameProcess), "IsPartyPlay", Type.EmptyTypes);
 
     // MusicSelectMonitor.SetData fields for staged instantiation.
     private static readonly FieldInfo MsProcessField = AccessTools.Field(typeof(MusicSelectMonitor), "_musicSelect");
@@ -92,15 +90,12 @@ internal static class StagedStart
 
     private static readonly Dictionary<ProcessBase, Queue<GameObject>> PreMonitors = new();
     private static readonly Dictionary<Transform, GameObject> PreGameCtrls = new();
-    private static readonly HashSet<GameCtrl> DoneLuncher = new();
-    private static readonly HashSet<GameCtrl> DonePool = new();
-    private static readonly HashSet<GameMonitor> DoneGameDisp = new();
     private static readonly HashSet<TrackStartMonitor> DoneTrackStartInit = new();
     private static readonly HashSet<ResultMonitor> DoneResultInit = new();
     private static readonly HashSet<MusicSelectMonitor> DoneMsSetData = new();
     private static readonly HashSet<DaisyChainList> DoneAdvancedInit = new();
-    private static readonly HashSet<int> PreGamePlayReadySides = new();
     private static readonly HashSet<int> PreNotesScoreSides = new();
+    private static readonly Dictionary<GameProcess, (float Since, bool Logged)> InitWatch = new();
 
     private static MusicSelectProcess _cachedSortProc;
     private static object _cachedSortCat, _cachedSortMusic, _cachedSortResult;
@@ -126,18 +121,6 @@ internal static class StagedStart
         h.Patch(AccessTools.Method(typeof(ProcessManager), nameof(ProcessManager.AddProcess), new[] { typeof(ProcessBase), typeof(byte) }),
             postfix: new HarmonyMethod(typeof(StagedStart), nameof(AfterAddProcess)));
 
-        h.Patch(AccessTools.Method(typeof(GameCtrl), nameof(GameCtrl.CreateNoteLuncher)),
-            prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneLuncher)));
-        h.Patch(AccessTools.Method(typeof(GameCtrl), nameof(GameCtrl.CreateNotePool)),
-            prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDonePool)));
-        h.Patch(AccessTools.Method(typeof(GameMonitor), nameof(GameMonitor.AllHideGameDispCtrl)),
-            prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneGameDispHide)));
-        h.Patch(AccessTools.Method(typeof(GameMonitor), nameof(GameMonitor.InitGameDispCtrl)),
-            prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneGameDisp)));
-        h.Patch(AccessTools.Method(typeof(GamePlayManager), nameof(GamePlayManager.AddPlayLog)),
-            prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipPreAddPlayLog)));
-        h.Patch(AccessTools.Method(typeof(GamePlayManager), nameof(GamePlayManager.Initialize), new[] { typeof(bool) }),
-            prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipPreGamePlayInit)));
         h.Patch(AccessTools.Method(typeof(TrackStartMonitor), nameof(TrackStartMonitor.Initialize), new[] { typeof(int), typeof(bool) }),
             prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneTrackStartInit)));
         h.Patch(AccessTools.Method(typeof(ResultMonitor), nameof(ResultMonitor.Initialize), new[] { typeof(int), typeof(bool) }),
@@ -197,6 +180,44 @@ internal static class StagedStart
         }
         h.Patch(AccessTools.Method(typeof(MusicSelectProcess), "OnUpdate", Type.EmptyTypes),
             prefix: new HarmonyMethod(typeof(StagedStart), nameof(FlushMusicStartSeq)));
+        h.Patch(AccessTools.Method(typeof(GameProcess), "OnUpdate", Type.EmptyTypes),
+            postfix: new HarmonyMethod(typeof(StagedStart), nameof(WatchGameInitStuck)));
+        h.Patch(AccessTools.Method(typeof(GameProcess), "OnRelease", Type.EmptyTypes),
+            postfix: new HarmonyMethod(typeof(StagedStart), nameof(ClearGameInitWatch)));
+    }
+
+    // Logs exact readiness flags if any side stalls in GameSequence.Init for > 3 seconds.
+    private static void WatchGameInitStuck(GameProcess __instance)
+    {
+        if (__instance == null || GameSeqField == null) return;
+        int seq = Convert.ToInt32(GameSeqField.GetValue(__instance));
+        if (seq != 0)
+        {
+            InitWatch.Remove(__instance);
+            return;
+        }
+        float now = Time.realtimeSinceStartup;
+        if (!InitWatch.TryGetValue(__instance, out var st))
+        {
+            InitWatch[__instance] = (now, false);
+            return;
+        }
+        if (st.Logged || now - st.Since < 3.0f) return;
+        InitWatch[__instance] = (st.Since, true);
+        bool musicPrep = SoundManager.IsMusicPrepare();
+        var movie = GameMovieField?.GetValue(__instance) as MovieController;
+        bool moviePrep = movie != null && movie.IsMoviePrepare(0);
+        var mons = GameMonitorsField?.GetValue(__instance) as GameMonitor[];
+        bool m0 = mons != null && mons.Length > 0 && mons[0] != null && mons[0].IsReady();
+        bool m1 = mons != null && mons.Length > 1 && mons[1] != null && mons[1].IsReady();
+        int side = DualSide.Current;
+        int song = side is 0 or 1 ? GameManager.SelectMusicID[side] : GameManager.SelectMusicID[0];
+        MelonLogger.Warning($"[DualSide] GameProcess Init stuck >3s: side={side + 1}P song={song} musicPrep={musicPrep} moviePrep={moviePrep} mon0Ready={m0} mon1Ready={m1}");
+    }
+
+    private static void ClearGameInitWatch(GameProcess __instance)
+    {
+        if (__instance != null) InitWatch.Remove(__instance);
     }
 
     internal static bool TryTakePrebuiltGameCtrl(Transform parent, out GameObject ctrl)
@@ -226,10 +247,6 @@ internal static class StagedStart
         return false;
     }
 
-    private static bool SkipDoneLuncher(GameCtrl __instance) => !DoneLuncher.Remove(__instance);
-    private static bool SkipDonePool(GameCtrl __instance) => !DonePool.Remove(__instance);
-    private static bool SkipDoneGameDispHide(GameMonitor __instance) => !DoneGameDisp.Contains(__instance);
-    private static bool SkipDoneGameDisp(GameMonitor __instance) => !DoneGameDisp.Remove(__instance);
     private static bool SkipDoneTrackStartInit(TrackStartMonitor __instance) => !DoneTrackStartInit.Remove(__instance);
     private static bool SkipDoneResultInit(ResultMonitor __instance) => !DoneResultInit.Remove(__instance);
     private static bool SkipDoneMsSetData(MusicSelectMonitor __instance) => !DoneMsSetData.Remove(__instance);
@@ -262,18 +279,6 @@ internal static class StagedStart
         _cachedSortCat = MspCatSortField?.GetValue(__instance);
         _cachedSortMusic = MspMusicSortField?.GetValue(__instance);
         _cachedSortResult = __result;
-    }
-
-    private static bool SkipPreAddPlayLog()
-    {
-        int side = DualSide.Current;
-        return side < 0 || !PreGamePlayReadySides.Contains(side);
-    }
-
-    private static bool SkipPreGamePlayInit()
-    {
-        int side = DualSide.Current;
-        return side < 0 || !PreGamePlayReadySides.Remove(side);
     }
 
     private static void EnterTrackedOnStart(ProcessBase __instance)
@@ -499,62 +504,25 @@ internal static class StagedStart
 
     private static IEnumerator<bool> StageGame(GameProcess proc, ProcessDataContainer box, int side)
     {
+        // Step 1: wake both GameMonitors from pool.
         var prefs = ResourceCache.Load<GameObject>("Process/Game/GameProcess");
         var left = InvokeCreateMonitor(proc, prefs, box.LeftMonitor);
         var right = InvokeCreateMonitor(proc, prefs, box.RightMonitor);
         EnqueuePreMonitors(proc, left, right);
         yield return true;
 
+        // Step 2: pre-mount the active GameCtrl shell only (leave GamePlayManager/NotesManager/HUD init to stock GameProcess.OnStart).
         var activeGo = side == 0 ? left : right;
         var activeMon = activeGo.GetComponent<GameMonitor>();
         bool isEntry = Singleton<UserDataManager>.Instance.GetUserData(side).IsEntry;
         if (!isEntry || activeMon == null) yield break;
 
-        if (!Singleton<GamePlayManager>.Instance.IsQuickRetry())
-        {
-            Singleton<GamePlayManager>.Instance.AddPlayLog();
-            for (int i = 0; i < 2; i++)
-            {
-                var gs = Singleton<GamePlayManager>.Instance.GetGameScore(i, (int)(GameManager.MusicTrackNumber - 1));
-                gs.RandomSelect = GameManager.RandomSelect;
-                gs.IsLongMusic = GameManager.IsLongMusic;
-            }
-        }
-        bool isParty = GameIsPartyPlayMethod != null && (bool)GameIsPartyPlayMethod.Invoke(proc, null);
-        Singleton<GamePlayManager>.Instance.Initialize(isParty);
-        PreGamePlayReadySides.Add(side);
-
         var ctrlPrefab = GameCtrlPrefabField?.GetValue(activeMon) as GameObject;
-        GameCtrl activeCtrl = null;
         if (ctrlPrefab != null)
         {
             var ctrlGo = PreparedGamePool.TakeActive(ctrlPrefab, activeMon.transform);
             PreGameCtrls[activeMon.transform] = ctrlGo;
-            activeCtrl = ctrlGo.GetComponent<GameCtrl>();
-            if (activeCtrl != null)
-            {
-                GameCtrlMonIdxField?.SetValue(activeCtrl, side);
-                GameCtrlModeField?.SetValue(activeCtrl, GameMonitor.GameModeEnum.Game);
-            }
         }
-        yield return true;
-
-        if (activeCtrl != null)
-        {
-            activeCtrl.CreateNoteLuncher();
-            DoneLuncher.Add(activeCtrl);
-            yield return true;
-
-            activeCtrl.CreateNotePool();
-            DonePool.Add(activeCtrl);
-            yield return true;
-        }
-
-        GameMonIdxField?.SetValue(activeMon, side);
-        GameMonNoteMngField?.SetValue(activeMon, NotesManager.Instance(side));
-        activeMon.AllHideGameDispCtrl();
-        activeMon.InitGameDispCtrl();
-        DoneGameDisp.Add(activeMon);
         yield return true;
     }
 
