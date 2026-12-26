@@ -40,12 +40,16 @@ internal static class PreparedGamePool
     private static bool _spritesPreloaded;
     private static FieldInfo _resultBgCanvasField;
     private static FieldInfo _resultMainField;
+    private static FieldInfo _tePlayingIdxField, _teParticlesField, _teControllersField;
     private static int _poolHits, _poolMisses, _monHits, _monMisses;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
         _resultBgCanvasField = AccessTools.Field(typeof(ResultMonitor), "_backgroundCanvasObject");
         _resultMainField = AccessTools.Field(typeof(MonitorBase), "Main");
+        _tePlayingIdxField = AccessTools.Field(typeof(TouchEffect), "_playingIndex");
+        _teParticlesField = AccessTools.Field(typeof(TouchEffect), "_particleRootObject");
+        _teControllersField = AccessTools.Field(typeof(TouchEffect), "_particleControler");
 
         h.Patch(AccessTools.Method(typeof(GameCtrl), nameof(GameCtrl.CreateNotePool)),
             transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchNotePool)));
@@ -54,6 +58,7 @@ internal static class PreparedGamePool
         h.Patch(AccessTools.Method(typeof(GameMonitor), nameof(GameMonitor.Initialize), new[] { typeof(int), typeof(bool) }),
             transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchGameMonitorInit)));
         h.Patch(AccessTools.Method(typeof(TouchEffect), nameof(TouchEffect.SetUpParticle), new[] { typeof(int) }),
+            prefix: new HarmonyMethod(typeof(PreparedGamePool), nameof(FastSetUpParticle)),
             transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchGameMonitorInit)));
         h.Patch(AccessTools.Method(typeof(ProcessBase), "CreateInstanceAndSetParent", new[] { typeof(GameObject), typeof(Transform) }),
             prefix: new HarmonyMethod(typeof(PreparedGamePool), nameof(BeforeCreateMonitor)));
@@ -66,6 +71,14 @@ internal static class PreparedGamePool
                 postfix: new HarmonyMethod(typeof(PreparedGamePool), nameof(AfterSpritePreLoaderAwake)));
         }
 
+        // Skip redundant particle/judge PreLoad() replay once shaders/textures are resident on GPU.
+        var skipPreload = new HarmonyMethod(typeof(PreparedGamePool), nameof(SkipRedundantPreLoad));
+        foreach (var t in new[] { typeof(TouchEffect), typeof(JudgeGrade), typeof(JudgeTouchGrade), typeof(SlideJudge) })
+        {
+            var m = AccessTools.Method(t, "PreLoad", Type.EmptyTypes);
+            if (m != null) h.Patch(m, prefix: skipPreload);
+        }
+
         // Skip redundant UI/character instantiation on the hidden inactive ResultMonitor while split.
         var skipInactive = new HarmonyMethod(typeof(PreparedGamePool), nameof(SkipInactiveResultMonitor));
         foreach (string name in new[] { "InitRivalScore", "SetRivalScore", "SetStartData" })
@@ -73,6 +86,36 @@ internal static class PreparedGamePool
             var m = AccessTools.Method(typeof(ResultMonitor), name);
             if (m != null) h.Patch(m, prefix: skipInactive);
         }
+    }
+
+    private static bool SkipRedundantPreLoad() => !(DualSide.Seeded && _spritesPreloaded);
+
+    // Once shaders/textures are GPU-resident, mount pooled particles inactive without triggering 41x7 synchronous Play() calls.
+    private static bool FastSetUpParticle(TouchEffect __instance, int monitorIndex)
+    {
+        if (!DualSide.Seeded || !_spritesPreloaded || _teParticlesField == null || _teControllersField == null) return true;
+        if (_teParticlesField.GetValue(__instance) is not GameObject[] roots || roots.Length < 7) return true;
+        if (_teControllersField.GetValue(__instance) is not Array ctrls || ctrls.Length < 7) return true;
+        var ctrlType = _teControllersField.FieldType.GetElementType();
+        if (ctrlType == null) return true;
+
+        var opt = Singleton<GamePlayManager>.Instance.GetGameScore(monitorIndex).UserOption;
+        int tap = (int)opt.TapDesign;
+        int hold = (int)opt.HoldDesign;
+        var parent = __instance.transform;
+        _tePlayingIdxField?.SetValue(__instance, -1);
+
+        roots[0] = TakeInactive(GameParticleContainer.TouchEffect, parent);
+        roots[1] = TakeInactive(GameParticleContainer.TapEffect[tap], parent);
+        roots[2] = TakeInactive(GameParticleContainer.HoldEffect[hold], parent);
+        roots[3] = TakeInactive(GameParticleContainer.HoldReleaseEffect[hold], parent);
+        roots[4] = TakeInactive(GameParticleContainer.TapExEffect[tap], parent);
+        roots[5] = TakeInactive(GameParticleContainer.BreakEffect[tap], parent);
+        roots[6] = TakeInactive(GameParticleContainer.CenterEffect, parent);
+        for (int i = 0; i < 7; i++)
+            ctrls.SetValue(roots[i] != null ? roots[i].GetComponent(ctrlType) : null, i);
+        __instance.gameObject.SetActive(false);
+        return false;
     }
 
     private static bool BeforeSpritePreLoaderAwake(GameSpritePreLoader __instance)

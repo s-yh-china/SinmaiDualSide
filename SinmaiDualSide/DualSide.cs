@@ -60,6 +60,7 @@ internal static class DualSide
         AsyncCueSheet.Install(h);
         NotesListCache.Install(h);
         MusicListCache.Install(h);
+        ResourceCache.Install(h);
         PreparedCards.Install(h);
         PreparedGamePool.Install(h);
         DeferredDestroy.Install(h);
@@ -175,6 +176,7 @@ internal static class DualSide
         }
         if (musicSelectPrefab != null) PreparedCards.BeginDualPool(musicSelectPrefab);
         PreparedGamePool.RegisterGameNotes();
+        ResourceCache.WarmCommonResultAssets();
         MelonLogger.Msg($"[DualSide] Pinned {WarmAssets.Count} UI assets");
     }
 

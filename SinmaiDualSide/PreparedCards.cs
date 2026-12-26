@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using MelonLoader;
+using Monitor;
 using Monitor.MusicSelect.ChainList;
 using UI.DaisyChainList;
 using UnityEngine;
@@ -29,6 +30,7 @@ internal static class PreparedCards
     private static FieldInfo _source, _decoration;
     private static FieldInfo _chainObjectListField;
     private static FieldInfo _menuObjectListField;
+    private static FieldInfo _monMusicListField, _monMenuListField, _monGenreListField;
     private static int _dualTemplateCursor;
     private static int _hits, _misses;
 
@@ -38,17 +40,97 @@ internal static class PreparedCards
         _decoration = AccessTools.Field(typeof(DaisyChainList), "_originalSeparateChainObject");
         _chainObjectListField = AccessTools.Field(typeof(DaisyChainList), "ChainObjectList");
         _menuObjectListField = AccessTools.Field(typeof(MenuCardObject), "_menuObjectList");
+        _monMusicListField = AccessTools.Field(typeof(MusicSelectMonitor), "_musicChainList");
+        _monMenuListField = AccessTools.Field(typeof(MusicSelectMonitor), "_menuChainList");
+        _monGenreListField = AccessTools.Field(typeof(MusicSelectMonitor), "_genreChainList");
         if (_source?.FieldType != typeof(ChainObject) || _decoration?.FieldType != typeof(SeparateBaseChainObject)) return;
         var site = AccessTools.DeclaredMethod(typeof(DaisyChainList), "Initialize", Type.EmptyTypes);
         if (site == null || site.ReturnType != typeof(void)) return;
-        h.Patch(site, transpiler: new HarmonyMethod(typeof(PreparedCards), nameof(UseStandby)));
+        h.Patch(site,
+            prefix: new HarmonyMethod(typeof(PreparedCards), nameof(SkipAlreadyInitializedList)),
+            transpiler: new HarmonyMethod(typeof(PreparedCards), nameof(UseStandby)));
         h.Patch(AccessTools.Method(typeof(ChainObject), nameof(ChainObject.SetChainActive), new[] { typeof(bool) }),
             postfix: new HarmonyMethod(typeof(PreparedCards), nameof(EnsureActiveWhenShown)));
         if (_chainObjectListField != null && _menuObjectListField != null)
         {
             h.Patch(AccessTools.Method(typeof(MenuChainList), nameof(MenuChainList.Deploy)),
-                prefix: new HarmonyMethod(typeof(PreparedCards), nameof(TrimInactiveMenuCards)));
+                prefix: new HarmonyMethod(typeof(PreparedCards), nameof(BeforeMenuDeploy)));
         }
+        h.Patch(AccessTools.Method(typeof(MusicSelectChainList), nameof(MusicSelectChainList.DeployMusicList)),
+            prefix: new HarmonyMethod(typeof(PreparedCards), nameof(RestoreScale)));
+        h.Patch(AccessTools.Method(typeof(MusicSelectMonitor), nameof(MusicSelectMonitor.ViewUpdate)),
+            postfix: new HarmonyMethod(typeof(PreparedCards), nameof(StepWarmActiveCards)));
+    }
+
+    private static void RestoreScale(DaisyChainList __instance)
+    {
+        if (__instance != null && __instance.transform.localScale == Vector3.zero)
+            __instance.transform.localScale = Vector3.one;
+    }
+
+    private static void BeforeMenuDeploy(MenuChainList __instance)
+    {
+        RestoreScale(__instance);
+        TrimInactiveMenuCards(__instance);
+    }
+
+    private static bool SkipAlreadyInitializedList(DaisyChainList __instance)
+    {
+        if (_chainObjectListField?.GetValue(__instance) is List<ChainObject> list && list.Count > 0)
+            return false;
+        return true;
+    }
+
+    // Progressively activates 1 hidden standby card per frame while browsing Genre/Music so first Deploy never stalls.
+    private static void StepWarmActiveCards(MusicSelectMonitor __instance)
+    {
+        if (!DualSide.Seeded || __instance == null || !__instance.IsActive()) return;
+        var musicList = _monMusicListField?.GetValue(__instance) as DaisyChainList;
+        var menuList = _monMenuListField?.GetValue(__instance) as MenuChainList;
+        var genreList = _monGenreListField?.GetValue(__instance) as DaisyChainList;
+
+        // While viewing Genre, wake 1 music card per frame off-scale (localScale=0 avoids any visual bleed).
+        if (genreList != null && genreList.gameObject.activeInHierarchy && musicList != null)
+        {
+            if (!musicList.gameObject.activeSelf)
+            {
+                musicList.transform.localScale = Vector3.zero;
+                musicList.gameObject.SetActive(true);
+            }
+            if (WakeOneCard(musicList, 11, trimMenu: false)) return;
+        }
+
+        // While viewing Music, wake 1 trimmed menu card per frame off-scale.
+        if (musicList != null && musicList.gameObject.activeInHierarchy && musicList.IsListEnable && menuList != null)
+        {
+            if (!menuList.gameObject.activeSelf)
+            {
+                TrimInactiveMenuCards(menuList);
+                menuList.transform.localScale = Vector3.zero;
+                menuList.gameObject.SetActive(true);
+            }
+            WakeOneCard(menuList, 6, trimMenu: true);
+        }
+    }
+
+    private static bool WakeOneCard(DaisyChainList list, int maxCount, bool trimMenu)
+    {
+        if (_chainObjectListField?.GetValue(list) is not List<ChainObject> cards || cards.Count == 0) return false;
+        int limit = Math.Min(maxCount, cards.Count);
+        for (int i = 0; i < limit; i++)
+        {
+            var card = cards[i];
+            if (card == null || card.gameObject.activeSelf) continue;
+            if (trimMenu && card is MenuCardObject mc && _menuObjectListField?.GetValue(mc) is List<GameObject> pages)
+            {
+                for (int j = 0; j < pages.Count; j++)
+                    if (j != i && pages[j] != null && pages[j].activeSelf) pages[j].SetActive(false);
+            }
+            card.SetChainActive(false);
+            card.gameObject.SetActive(true);
+            return true;
+        }
+        return false;
     }
 
     private static void EnsureActiveWhenShown(ChainObject __instance, bool isActive)
@@ -177,6 +259,17 @@ internal static class PreparedCards
             made++;
             if ((Stopwatch.GetTimestamp() - start) * MsPerTick >= FrameBudgetMs) break;
         }
+    }
+
+    internal static bool HasMinStock(int minPerTemplate)
+    {
+        if (!_enabled || DualTemplates.Count == 0) return false;
+        foreach (var tpl in DualTemplates)
+        {
+            if (tpl == null) continue;
+            if (!Slots.TryGetValue(tpl.GetInstanceID(), out var q) || q.Count < minPerTemplate) return false;
+        }
+        return true;
     }
 
     internal static void ReportStats()
