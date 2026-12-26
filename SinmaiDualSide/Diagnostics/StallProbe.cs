@@ -20,9 +20,9 @@ namespace SinmaiDualSide.Diagnostics;
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class StallProbe
 {
-    private const double ReportThresholdMs = 16.0;
     private const double ItemMinMs = 0.5;
     private static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
+    private static double _reportThresholdMs = 25.0;
     private static bool _active;
 
     private struct Bucket
@@ -55,6 +55,8 @@ internal static class StallProbe
         var envEnabled = string.Equals(Environment.GetEnvironmentVariable("SINMAI_DUALSIDE_PROBE"), "1", StringComparison.Ordinal);
         if (!benchPresent && !flagPresent && !envEnabled) return;
         _active = true;
+        // Keep 16ms visibility for local Bench runs, but use 25ms on real cabinets so normal 60Hz frames never spam log I/O.
+        _reportThresholdMs = benchPresent ? 16.0 : 25.0;
 
         var pre = new HarmonyMethod(typeof(StallProbe), nameof(Enter)) { priority = Priority.First };
         var fin = new HarmonyMethod(typeof(StallProbe), nameof(Exit)) { priority = Priority.Last };
@@ -142,7 +144,7 @@ internal static class StallProbe
         {
             var frameMs = (now - _frameStartTicks) * MsPerTick;
             var rootMs = _rootTrackedTicks * MsPerTick;
-            if (frameMs >= ReportThresholdMs && (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1) || rootMs >= ReportThresholdMs))
+            if (frameMs >= _reportThresholdMs && (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1) || rootMs >= _reportThresholdMs))
                 FlushReport(frameMs, rootMs, gc0 - _frameGc0, gc2 - _frameGc2);
         }
 

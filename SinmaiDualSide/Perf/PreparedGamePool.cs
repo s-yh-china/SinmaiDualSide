@@ -30,7 +30,7 @@ internal static class PreparedGamePool
     {
         internal Object Prefab;
         internal int TargetCount;
-        internal bool IsMonitor;
+        internal bool IsMonitor, IsHeavy, UseCanvas;
         internal readonly Queue<Object> Ready = new();
     }
 
@@ -55,6 +55,14 @@ internal static class PreparedGamePool
         h.Patch(AccessTools.Method(typeof(GameCtrl), nameof(GameCtrl.CreateNoteLuncher)),
             transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchNoteLauncher)));
         h.Patch(AccessTools.Method(typeof(GameMonitor), nameof(GameMonitor.Initialize), [typeof(int), typeof(bool)]),
+            transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchInstantiateActive)));
+        h.Patch(AccessTools.Method(typeof(GameResultEffectCtrl), nameof(GameResultEffectCtrl.Initialize), [typeof(int)]),
+            transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchNotePool)));
+        h.Patch(AccessTools.Method(typeof(GameAchiveNum), nameof(GameAchiveNum.Initialize), [typeof(int), typeof(int)]),
+            transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchNotePool)));
+        h.Patch(AccessTools.Method(typeof(GamePhotoInfoCtrl), nameof(GamePhotoInfoCtrl.Initialize), Type.EmptyTypes),
+            transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchNotePool)));
+        h.Patch(AccessTools.Method(typeof(ResultMonitor), nameof(ResultMonitor.SetStartData)),
             transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchInstantiateActive)));
         h.Patch(AccessTools.Method(typeof(TouchEffect), nameof(TouchEffect.SetUpParticle), [typeof(int)]),
             prefix: new HarmonyMethod(typeof(PreparedGamePool), nameof(FastSetUpParticle)),
@@ -119,9 +127,11 @@ internal static class PreparedGamePool
                 if (tex != null) tex.hideFlags |= HideFlags.DontUnloadUnusedAsset;
     }
 
-    internal static void WarmPlayerParticles()
+    internal static void WarmPlayerAssets()
     {
         if (GameParticleContainer.TouchEffect == null) GameParticleContainer.Initialize();
+        EnsureStaging();
+        var assetMgr = AssetManager.Instance();
         for (var p = 0; p < 2; p++)
         {
             var u = Singleton<UserDataManager>.Instance.GetUserData(p);
@@ -132,7 +142,24 @@ internal static class PreparedGamePool
             if (GameParticleContainer.BreakEffect != null && tap >= 0 && tap < GameParticleContainer.BreakEffect.Length) Register(GameParticleContainer.BreakEffect[tap], 126);
             if (GameParticleContainer.HoldEffect != null && hold >= 0 && hold < GameParticleContainer.HoldEffect.Length) Register(GameParticleContainer.HoldEffect[hold], 126);
             if (GameParticleContainer.HoldReleaseEffect != null && hold >= 0 && hold < GameParticleContainer.HoldReleaseEffect.Length) Register(GameParticleContainer.HoldReleaseEffect[hold], 126);
+
+            if (assetMgr != null)
+            {
+                var partner = Singleton<DataManager>.Instance.GetPartner(u.Detail.EquipPartnerID);
+                if (partner != null)
+                {
+                    var navi = assetMgr.GetNaviCharaPrefab(partner.naviChara.id)?.GetComponent<NavigationCharacter>();
+                    if (navi != null) Register(navi, 3, isHeavy: true, useCanvas: true);
+                }
+            }
         }
+    }
+
+    internal static void RegisterResultAnimator(Animator prefab)
+    {
+        if (prefab == null) return;
+        EnsureStaging();
+        Register(prefab, 2, isHeavy: true, useCanvas: true);
     }
 
     private static void EnsureStaging()
@@ -156,16 +183,18 @@ internal static class PreparedGamePool
         }
     }
 
-    private static void Register(Object prefab, int targetCount, bool isMonitor = false)
+    private static void Register(Object prefab, int targetCount, bool isMonitor = false, bool isHeavy = false, bool useCanvas = false)
     {
         if (prefab == null || targetCount <= 0) return;
         var id = prefab.GetInstanceID();
         if (Entries.TryGetValue(id, out var existing))
         {
             if (targetCount > existing.TargetCount) existing.TargetCount = targetCount;
+            existing.IsHeavy |= isHeavy || isMonitor;
+            existing.UseCanvas |= useCanvas || isMonitor;
             return;
         }
-        var entry = new Entry { Prefab = prefab, TargetCount = targetCount, IsMonitor = isMonitor };
+        var entry = new Entry { Prefab = prefab, TargetCount = targetCount, IsMonitor = isMonitor, IsHeavy = isHeavy || isMonitor, UseCanvas = useCanvas || isMonitor };
         Entries[id] = entry;
         Order.Add(entry);
     }
@@ -174,11 +203,26 @@ internal static class PreparedGamePool
     {
         if (prefab == null) return;
         EnsureStaging();
-        Register(prefab, count, isMonitor: true);
+        Register(prefab, count, isMonitor: true, isHeavy: true, useCanvas: true);
 
         var gm = prefab.GetComponent<GameMonitor>();
-        if (gm != null && AccessTools.Field(typeof(GameMonitor), "GameContrullerPrefub")?.GetValue(gm) is GameObject ctrlPrefab)
-            Register(ctrlPrefab, 4, isMonitor: false);
+        if (gm == null) return;
+        if (AccessTools.Field(typeof(GameMonitor), "GameContrullerPrefub")?.GetValue(gm) is GameObject ctrlPrefab)
+            Register(ctrlPrefab, 4, isHeavy: true);
+
+        var resultCtrl = prefab.GetComponentInChildren<GameResultEffectCtrl>(true);
+        if (resultCtrl != null)
+        {
+            foreach (var fieldName in new[] { "_fullComboPrefub", "_allPerfectPrefub", "_fullSyncPrefub", "_fullsyncDxPrefub", "_challengeClearPrefub" })
+                if (AccessTools.Field(typeof(GameResultEffectCtrl), fieldName)?.GetValue(resultCtrl) is GameObject fxPrefab)
+                    Register(fxPrefab, 3, isHeavy: true, useCanvas: true);
+        }
+        var achiveNum = prefab.GetComponentInChildren<GameAchiveNum>(true);
+        if (achiveNum != null && AccessTools.Field(typeof(GameAchiveNum), "_courseLifeObj")?.GetValue(achiveNum) is GameObject lifePrefab)
+            Register(lifePrefab, 3, isHeavy: true, useCanvas: true);
+        var photoCtrl = prefab.GetComponentInChildren<GamePhotoInfoCtrl>(true);
+        if (photoCtrl != null && AccessTools.Field(typeof(GamePhotoInfoCtrl), "PhotoKumaPrefab")?.GetValue(photoCtrl) is GameObject kumaPrefab)
+            Register(kumaPrefab, 3, isHeavy: true, useCanvas: true);
     }
 
     internal static void RegisterGameNotes()
@@ -245,18 +289,18 @@ internal static class PreparedGamePool
             var entry = Order[_cursor++ % Order.Count];
             checkedCount++;
             if (entry.Prefab == null || entry.Ready.Count >= entry.TargetCount) continue;
-            if (inSong && entry.IsMonitor) continue;
-            if (entry.IsMonitor && made > 0) break;
+            if (inSong && entry.IsHeavy) continue;
+            if (entry.IsHeavy && made > 0) break;
 
             try
             {
-                var host = entry.IsMonitor ? _canvasStaging.transform : _staging.transform;
+                var host = entry.UseCanvas ? _canvasStaging.transform : _staging.transform;
                 var inst = Object.Instantiate(entry.Prefab, host);
                 var go = GetGameObject(inst);
                 if (go != null) go.SetActive(false);
                 entry.Ready.Enqueue(inst);
                 made++;
-                if (entry.IsMonitor) break;
+                if (entry.IsHeavy) break;
             }
             catch (Exception ex)
             {
@@ -352,7 +396,7 @@ internal static class PreparedGamePool
                 if (entry.Ready.Dequeue() is T inst && inst != null)
                 {
                     var tr = GetTransform(inst);
-                    if (tr != null && tr.parent == _staging.transform)
+                    if (tr != null && (tr.parent == _staging.transform || _canvasStaging != null && tr.parent == _canvasStaging.transform))
                     {
                         tr.SetParent(parent, false);
                         if (srcTr != null)

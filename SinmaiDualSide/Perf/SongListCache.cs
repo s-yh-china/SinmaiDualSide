@@ -316,7 +316,25 @@ internal static class SongListCache
 
     private static bool BeforeCategoryTabSort(MusicSelectProcess __instance, int player, ref object __result)
     {
-        if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1) || _sortCache == null) return true;
+        if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1)) return true;
+
+        // MusicSelectProcess.OnStart calls a throwaway CategoryTabSort(0) before creating MonitorArray and calling OnSortChange;
+        // seed only the non-empty list/name invariants that OnSortChange inspects before it immediately re-sorts.
+        if (__instance.MonitorArray == null)
+        {
+            if (_combineMusicDataListField?.GetValue(__instance) is List<ReadOnlyCollection<MusicSelectProcess.CombineMusicSelectData>> initCombine
+                && _combineMaiListField?.GetValue(__instance) is IList<MusicSelectProcess.CombineMusicSelectData> initMai)
+            {
+                initCombine.Clear();
+                initCombine.Add(new ReadOnlyCollection<MusicSelectProcess.CombineMusicSelectData>(initMai));
+            }
+            if (_catNameListProp?.GetValue(__instance, null) is List<string> initNames && initNames.Count == 0)
+                initNames.Add(string.Empty);
+            __result = null;
+            return false;
+        }
+
+        if (_sortCache == null) return true;
         var key = BuildSortKey(__instance, DualSideRuntime.Current, player);
         if (key == null || !_sortCache.TryGetValue(key, out var entry) || entry?.Result == null) { _sortMisses++; return true; }
         try

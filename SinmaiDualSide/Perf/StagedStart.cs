@@ -293,7 +293,7 @@ internal static class StagedStart
 
     private static void EnterTrackedOnStart(ProcessBase __instance)
     {
-        if (__instance is MusicSelectProcess) PreparedGamePool.WarmPlayerParticles();
+        if (__instance is MusicSelectProcess) PreparedGamePool.WarmPlayerAssets();
         if (DualSideRuntime.Seeded && DualSideRuntime.Current is 0 or 1) _activeOnStartProcess = __instance;
     }
 

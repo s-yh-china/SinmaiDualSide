@@ -230,7 +230,7 @@ internal static class DualSideRuntime
             SideReader.Reset();
             Seeded = true;
             _restarts = 0;
-            PreparedGamePool.WarmPlayerParticles();
+            PreparedGamePool.WarmPlayerAssets();
             EmptySeat(1);
             Tell(_boxA, ProcessType.CommonProcess, 20000);
             Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);

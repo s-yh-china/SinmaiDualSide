@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -13,11 +14,15 @@ using Type = System.Type;
 
 namespace SinmaiDualSide.Perf;
 
-// Pins core UI prefabs/sprites at boot and caches repeated Resources.Load / LoadAll lookups in page transitions.
+// Pins core UI prefabs/sprites at boot and caches repeated Resources.Load / LoadAll and read-only AssetManager lookups.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class AssetWarmup
 {
+    private const int AssetCacheLimit = 64;
     private static readonly Dictionary<string, Object> SingleCache = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, Array> AllCache = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Texture2D> TextureCache = new(StringComparer.Ordinal);
+    private static readonly Dictionary<int, GameObject> NaviPrefabCache = new();
     private static bool _started;
 
     internal static void Install(HarmonyLib.Harmony h)
@@ -32,6 +37,48 @@ internal static class AssetWarmup
         };
         foreach (var m in targets)
             if (m != null) h.Patch(m, transpiler: trans);
+
+        var preTex = new HarmonyMethod(typeof(AssetWarmup), nameof(BeforeGetCachedTexture));
+        var postTex = new HarmonyMethod(typeof(AssetWarmup), nameof(AfterGetCachedTexture));
+        foreach (var name in new[] { nameof(AssetManager.GetCharacterTexture2D), nameof(AssetManager.GetScoreRankingTexture2D) })
+        {
+            var m = AccessTools.Method(typeof(AssetManager), name, [typeof(string)]);
+            if (m != null) h.Patch(m, prefix: preTex, postfix: postTex);
+        }
+        var getNavi = AccessTools.Method(typeof(AssetManager), nameof(AssetManager.GetNaviCharaPrefab), [typeof(int)]);
+        if (getNavi != null)
+            h.Patch(getNavi, prefix: new HarmonyMethod(typeof(AssetWarmup), nameof(BeforeGetNaviPrefab)),
+                postfix: new HarmonyMethod(typeof(AssetWarmup), nameof(AfterGetNaviPrefab)));
+    }
+
+    private static bool BeforeGetCachedTexture(string filename, ref Texture2D __result)
+    {
+        if (string.IsNullOrEmpty(filename) || !TextureCache.TryGetValue(filename, out var cached)) return true;
+        if (cached != null) { __result = cached; return false; }
+        TextureCache.Remove(filename);
+        return true;
+    }
+
+    private static void AfterGetCachedTexture(string filename, Texture2D __result)
+    {
+        if (string.IsNullOrEmpty(filename) || __result == null) return;
+        if (TextureCache.Count >= AssetCacheLimit) TextureCache.Clear();
+        TextureCache[filename] = __result;
+    }
+
+    private static bool BeforeGetNaviPrefab(int id, ref GameObject __result)
+    {
+        if (!NaviPrefabCache.TryGetValue(id, out var cached)) return true;
+        if (cached != null) { __result = cached; return false; }
+        NaviPrefabCache.Remove(id);
+        return true;
+    }
+
+    private static void AfterGetNaviPrefab(int id, GameObject __result)
+    {
+        if (__result == null) return;
+        if (NaviPrefabCache.Count >= 32) NaviPrefabCache.Clear();
+        NaviPrefabCache[id] = __result;
     }
 
     internal static void Begin(MonoBehaviour host)
@@ -112,7 +159,12 @@ internal static class AssetWarmup
 
         foreach (var rank in new[] { "D", "C", "B", "BB", "BBB", "A", "AA", "AAA", "S", "Sp", "SS", "SSp", "SSS", "SSSp" })
         {
-            if (Load<Animator>("Process/Result/Prefabs/ClearRank/" + rank) != null) pinned++;
+            var anim = Load<Animator>("Process/Result/Prefabs/ClearRank/" + rank);
+            if (anim != null)
+            {
+                pinned++;
+                PreparedGamePool.RegisterResultAnimator(anim);
+            }
         }
 
         if (musicSelectPrefab != null) PreparedCards.BeginDualPool(musicSelectPrefab);
