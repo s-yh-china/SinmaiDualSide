@@ -1,6 +1,4 @@
-using System;
 using System.Collections.Generic;
-using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using Manager;
@@ -12,11 +10,10 @@ using Type = System.Type;
 
 namespace SinmaiDualSide;
 
-// Parks released monitor hierarchies off-screen while the other side is playing, destroying them on calm frames.
+// Hides released monitor hierarchies off-screen without triggering synchronous OnDisable/Canvas teardown while the other side plays.
 internal static class DeferredDestroy
 {
     private static readonly Queue<GameObject> Grave = new();
-    private static GameObject _graveyard;
     private static int _deferredCount;
 
     internal static void Install(HarmonyLib.Harmony h)
@@ -47,14 +44,6 @@ internal static class DeferredDestroy
         }
     }
 
-    private static void EnsureGraveyard()
-    {
-        if (_graveyard != null) return;
-        _graveyard = new GameObject("SinmaiDualSide.Graveyard");
-        _graveyard.SetActive(false);
-        Object.DontDestroyOnLoad(_graveyard);
-    }
-
     private static void Retire(Object target)
     {
         if (target == null) return;
@@ -72,9 +61,11 @@ internal static class DeferredDestroy
             return;
         }
 
-        EnsureGraveyard();
-        go.transform.SetParent(_graveyard.transform, false);
-        go.SetActive(false);
+        // Hide via transform + Canvas.enabled without SetParent/SetActive(false) to avoid synchronous UI teardown stalls.
+        go.transform.localScale = Vector3.zero;
+        go.transform.localPosition = new Vector3(100000f, 0f, 0f);
+        foreach (var canvas in go.GetComponentsInChildren<Canvas>(false))
+            canvas.enabled = false;
         Grave.Enqueue(go);
         _deferredCount++;
     }

@@ -27,7 +27,7 @@ internal static class AsyncCueSheet
 
     private struct DelayedDispose
     {
-        internal IDisposable Target;
+        internal CriAtomExAcb Target;
         internal int ReadyFrame;
     }
 
@@ -102,11 +102,17 @@ internal static class AsyncCueSheet
 
     private static IDictionary Acbs(SoundCtrl ctrl) => (IDictionary)_acbsField.GetValue(ctrl);
 
+    private static void DeferDisposeAcb(CriAtomExAcb acb)
+    {
+        if (acb == null) return;
+        DelayedDisposes.Add(new DelayedDispose { Target = acb, ReadyFrame = Time.frameCount + 12 });
+    }
+
     private static void DeferDisposeAcbObj(object wrapper)
     {
         if (wrapper == null) return;
-        if (_acbField.GetValue(wrapper) is IDisposable acb)
-            DelayedDisposes.Add(new DelayedDispose { Target = acb, ReadyFrame = Time.frameCount + 4 });
+        if (_acbField.GetValue(wrapper) is CriAtomExAcb acb)
+            DeferDisposeAcb(acb);
     }
 
     private static SoundCtrl.PlaySetting CloneSetting(SoundCtrl.PlaySetting s) => new()
@@ -249,19 +255,20 @@ internal static class AsyncCueSheet
             AbandonedLoaders.RemoveAt(i);
             try
             {
-                if (st == CriAtomExAcbLoader.Status.Complete) loader.MoveAcb()?.Dispose();
+                if (st == CriAtomExAcbLoader.Status.Complete) DeferDisposeAcb(loader.MoveAcb());
                 loader.Dispose();
             }
             catch { }
         }
 
-        // Dispose at most one aged ACB per frame after CRI server has finished stopping it.
+        // Release at most one old ACB per frame once CRI reports IsReadyToRelease so CriFs file slots stay free without blocking.
         for (int i = 0; i < DelayedDisposes.Count; i++)
         {
             if (frame < DelayedDisposes[i].ReadyFrame) continue;
             var target = DelayedDisposes[i].Target;
+            if (target != null && target.isAvailable && !target.IsReadyToRelease()) continue;
             DelayedDisposes.RemoveAt(i);
-            try { target.Dispose(); } catch { }
+            try { target?.Dispose(); } catch { }
             break;
         }
 

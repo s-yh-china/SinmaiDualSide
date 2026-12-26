@@ -183,7 +183,7 @@ Summarize-Category 'UnityOtherOnly'     { $_.TrackedMs -lt 1.0 }
 Write-Host ''
 Write-Host 'Key DualSide / Bench summary lines:'
 foreach ($l in $lines) {
-    if ($l -match '\[DualSide\] (PreparedCards|DeferredDestroy|.*stall=|.*song:|Parted|Rejoined|United|AsyncCueSheet|MusicClock:)|\[Bench\] (Stage|TIMEOUT|DONE)|Exception|\[DualSide\] .*failed') {
+    if ($l -match '\[DualSide\] (PreparedCards|PreparedGamePool|DeferredDestroy|.*stall=|.*song:|Parted|Rejoined|United|AsyncCueSheet|MusicClock:)|\[Bench\] (Stage|TIMEOUT|DONE)|Exception|\[DualSide\] .*failed') {
         Write-Host "  $l"
     }
 }

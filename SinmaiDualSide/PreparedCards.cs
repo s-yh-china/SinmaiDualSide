@@ -15,8 +15,8 @@ namespace SinmaiDualSide;
 internal static class PreparedCards
 {
     private const int PerTemplateCap = 128;
-    private const int MaxPerFrame = 6;
-    private const double FrameBudgetMs = 2.5;
+    private const int MaxPerFrame = 12;
+    private const double FrameBudgetMs = 4.0;
     private static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
 
     private static readonly Dictionary<int, Queue<ChainObject>> Slots = new();

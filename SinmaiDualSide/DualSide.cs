@@ -60,6 +60,7 @@ internal static class DualSide
         AsyncCueSheet.Install(h);
         NotesListCache.Install(h);
         PreparedCards.Install(h);
+        PreparedGamePool.Install(h);
         DeferredDestroy.Install(h);
         MusicClock.Install(h);
         SideChoice.Install(h);
@@ -139,8 +140,20 @@ internal static class DualSide
             {
                 req.asset.hideFlags |= HideFlags.DontUnloadUnusedAsset;
                 WarmAssets.Add(req.asset);
-                if (path.EndsWith("MusicSelectProcess", StringComparison.Ordinal))
-                    musicSelectPrefab = req.asset as GameObject;
+                if (req.asset is GameObject go)
+                {
+                    if (path.EndsWith("MusicSelectProcess", StringComparison.Ordinal))
+                    {
+                        musicSelectPrefab = go;
+                        PreparedGamePool.RegisterMonitorPrefab(go, 4);
+                    }
+                    else if (path.EndsWith("TrackStartProcess", StringComparison.Ordinal)
+                        || path.EndsWith("GameProcess", StringComparison.Ordinal)
+                        || path.EndsWith("ResultProcess", StringComparison.Ordinal))
+                    {
+                        PreparedGamePool.RegisterMonitorPrefab(go, 4);
+                    }
+                }
             }
             yield return null;
         }
@@ -160,6 +173,7 @@ internal static class DualSide
             yield return null;
         }
         if (musicSelectPrefab != null) PreparedCards.BeginDualPool(musicSelectPrefab);
+        PreparedGamePool.RegisterGameNotes();
         MelonLogger.Msg($"[DualSide] Pinned {WarmAssets.Count} UI assets");
     }
 
@@ -249,6 +263,7 @@ internal static class DualSide
             FlushPendingCleanup();
             DeferredDestroy.StepCleanup();
             PreparedCards.StepDualPool();
+            PreparedGamePool.StepWarmup();
         }
         if (!Seeded) { Choice(); return; }
         Hitches.Frame(Time.unscaledDeltaTime * 1000f);
@@ -517,6 +532,7 @@ internal static class DualSide
     private static void OnQuit()
     {
         PreparedCards.ReportStats();
+        PreparedGamePool.ReportStats();
         DeferredDestroy.Shutdown();
         AsyncCueSheet.Shutdown();
         Fold();
