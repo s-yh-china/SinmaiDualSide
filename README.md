@@ -52,4 +52,4 @@ Build/SinmaiDualSide.dll
 
 ## 致谢与素材说明
 
-核心实现与内嵌的四张选歌页按钮牌贴图（`side-apart.png`、`side-together.png`、`side-wait.png`、`side-uneven.png`）来自 [TOTO-git-q/amelauncher](https://github.com/TOTO-git-q/amelauncher/tree/dual-side)。
+核心实现与内嵌的四张选歌页按钮牌贴图（`side-apart.png`、`side-together.png`、`side-wait.png`、`side-uneven.png`）来自 [TOTO-git-q/amelauncher](https://github.com/TOTO-git-q/amelauncher/tree/dual-side)（MIT License, Copyright (c) 2026 TOTO-git-q）。

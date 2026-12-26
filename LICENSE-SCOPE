@@ -1,42 +1,41 @@
 # License Scope / 许可适用范围说明
 
-The MIT License in `LICENSE` applies ONLY to the original code, modifications,
-scripts, and documentation authored in this repository (Copyright (c) 2026 violetc).
+The MIT License in `LICENSE` applies ONLY to the source code, scripts,
+embedded upstream assets, and documentation authored in this repository
+(`Copyright (c) 2026 violetc`) and ported from `TOTO-git-q/amelauncher`
+(`Copyright (c) 2026 TOTO-git-q`, MIT License).
 
-`LICENSE` 中的 MIT 许可**仅适用**于本仓库中原创编写及增量修改的代码、脚本与文档。
+`LICENSE` 中的 MIT 许可**仅适用**于本仓库中原创编写、增量修改的内容（`Copyright (c) 2026 violetc`）及从 `TOTO-git-q/amelauncher` 移植的 MIT 许可内容（`Copyright (c) 2026 TOTO-git-q`）。
 
 ## 1. Covered by MIT License (`LICENSE`) / 适用 MIT 许可的范围
 
-- Original modules, adaptations, and refactoring authored in this repository, including:
+- **Original code, adaptations, and refactoring (`Copyright (c) 2026 violetc`)**:
   - Mod entry & public interop API: `SinmaiDualSide/SinmaiDualSideMod.cs`, `SinmaiDualSide/DualSideApi.cs`
   - Core extensions & isolation guards: `SinmaiDualSide/Core/SidePhaseTracker.cs`, `SideReader.cs`, `SplitGuards.cs`, and independent refactoring/modifications across `SinmaiDualSide/Core/*`
   - Audio extensions: `SinmaiDualSide/Audio/AsyncCueSheet.cs` and the in-memory ACF preview-limit patch / dual-side audio routing modifications in `SinmaiDualSide/Audio/SideSound.cs`
   - Performance & caching layer: `SinmaiDualSide/Perf/*` (`AssetWarmup.cs`, `DeferredDestroy.cs`, `MemoryPolicy.cs`, `PreparedGamePool.cs`, `SongListCache.cs`, `StagedStart.cs`, and independent extensions in `PreparedCards.cs`)
   - Diagnostics, benchmark harness, and documentation: `SinmaiDualSide/Diagnostics/*`, `SinmaiDualSide.Bench/*`, `tools/bench.ps1`, `README.md`, and project files (`.sln`, `.csproj`, `.gitignore`)
+- **Upstream ported code & image assets (`Copyright (c) 2026 TOTO-git-q`, MIT License)**:
+  - Core managed dual-side runtime design and ported code derived from
+    `https://github.com/TOTO-git-q/amelauncher/tree/dual-side` (primarily in
+    `SinmaiDualSide/Core/*`, `SinmaiDualSide/Audio/SideSound.cs`,
+    `SinmaiDualSide/Audio/MusicClock.cs`, and `SinmaiDualSide/Perf/PreparedCards.cs`),
+    as well as the four embedded UI plate textures:
+    - `SinmaiDualSide/Assets/side-apart.png`
+    - `SinmaiDualSide/Assets/side-together.png`
+    - `SinmaiDualSide/Assets/side-wait.png`
+    - `SinmaiDualSide/Assets/side-uneven.png`
 
 ## 2. Excluded from MIT License / 不适用本仓库 MIT 许可的内容
 
-1. **Upstream ported code & image assets (`TOTO-git-q/amelauncher`)**
-   - Core managed dual-side runtime design and ported code derived from
-     `https://github.com/TOTO-git-q/amelauncher/tree/dual-side` (primarily in
-     `SinmaiDualSide/Core/*`, `SinmaiDualSide/Audio/SideSound.cs`,
-     `SinmaiDualSide/Audio/MusicClock.cs`, and `SinmaiDualSide/Perf/PreparedCards.cs`),
-     as well as the four embedded UI plate textures:
-     - `SinmaiDualSide/Assets/side-apart.png`
-     - `SinmaiDualSide/Assets/side-together.png`
-     - `SinmaiDualSide/Assets/side-wait.png`
-     - `SinmaiDualSide/Assets/side-uneven.png`
-   - Copyright and licensing of upstream portions remain with their original author
-     (toto / `TOTO-git-q/amelauncher`) and are governed by the upstream repository's terms.
-
-2. **Third-party binaries & build references**
+1. **Third-party binaries & build references**
    - Any third-party libraries (including `0Harmony.dll` under MIT, `MelonLoader.dll`
      under Apache-2.0, proprietary `UnityEngine*.dll` assemblies, and user-supplied
      game assemblies such as `Assembly-CSharp.dll`, `Assembly-CSharp-firstpass.dll`,
      and `AMDaemon.NET.dll`) remain the property of their respective copyright holders
      under their respective licenses and are NOT licensed under this repository's `LICENSE`.
 
-3. **Target game intellectual property**
+2. **Target game intellectual property**
    - This project is an unofficial, independent community mod and is not affiliated with
      or endorsed by SEGA or any related rights holders. Game type/member names referenced
      in source code are used solely for runtime interoperability.
