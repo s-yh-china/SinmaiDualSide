@@ -7,7 +7,7 @@ using Process.Information;
 using Process.ModeSelect;
 using Process.MusicSelectInfo;
 using SinmaiDualSide.Audio;
-using SinmaiDualSide.Core;
+using SinmaiDualSide.Diagnostics;
 
 namespace SinmaiDualSide.Core;
 
@@ -90,7 +90,7 @@ internal static class SidePhaseTracker
         CurrentPhase[side] = phase;
         CurrentOwner[side] = __instance;
         if (phase == SidePhase.Game) MusicClock.Begin();
-        DualSideRuntime.Report(phase);
+        GameDiagnostics.ReportPhase(phase);
     }
 
     private static void OnProcessRelease(object __instance)

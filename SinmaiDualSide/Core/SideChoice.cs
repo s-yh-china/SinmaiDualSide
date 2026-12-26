@@ -54,6 +54,12 @@ internal static class SideChoice
     internal static void Frame(ProcessDataContainer boxA, ProcessDataContainer boxB)
     {
         if (!DualSideRuntime.Seeded) { Together(boxA); return; }
+        if (SplitGuards.IsPartFading)
+        {
+            Plates[0]?.Hide();
+            Plates[1]?.Hide();
+            return;
+        }
         bool titleA = AtTitle(boxA, out bool busyA), titleB = AtTitle(boxB, out bool busyB);
         if (titleA || titleB) _sameCredit = false;
         if (titleA && titleB && !busyA && !busyB) { DualSideRuntime.Unite(); return; }

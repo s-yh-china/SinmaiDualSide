@@ -1,26 +1,30 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using MelonLoader;
 using Monitor;
 using Monitor.MusicSelect.ChainList;
 using Process;
+using SinmaiDualSide.Core;
 using UnityEngine;
 using Object = UnityEngine.Object;
 using Type = System.Type;
 
 namespace SinmaiDualSide.Perf;
 
-// Caches repeated Resources.Load / Resources.LoadAll lookups in heavy page transitions so Unity never rescans resources.assets.
-internal static class ResourceCache
+// Pins core UI prefabs/sprites at boot and caches repeated Resources.Load / LoadAll lookups in page transitions.
+internal static class AssetWarmup
 {
     private static readonly Dictionary<string, Object> SingleCache = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, Array> AllCache = new(StringComparer.Ordinal);
+    private static bool _started;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
-        var trans = new HarmonyMethod(typeof(ResourceCache), nameof(RedirectResources));
+        var trans = new HarmonyMethod(typeof(AssetWarmup), nameof(RedirectResources));
         var targets = new MethodBase[]
         {
             AccessTools.Method(typeof(MusicSelectProcess), "OnStart", Type.EmptyTypes),
@@ -32,12 +36,11 @@ internal static class ResourceCache
             if (m != null) h.Patch(m, transpiler: trans);
     }
 
-    internal static void WarmCommonResultAssets()
+    internal static void Begin(MonoBehaviour host)
     {
-        foreach (string rank in new[] { "D", "C", "B", "BB", "BBB", "A", "AA", "AAA", "S", "Sp", "SS", "SSp", "SSS", "SSSp" })
-            Load<Animator>("Process/Result/Prefabs/ClearRank/" + rank);
-        LoadAll<Sprite>("Process/MusicSelect/Sprites/Option");
-        LoadAll<Sprite>("Process/MusicSelect/Sprites/Sort");
+        if (_started || host == null) return;
+        _started = true;
+        host.StartCoroutine(WarmRoutine());
     }
 
     public static T Load<T>(string path) where T : Object
@@ -70,10 +73,59 @@ internal static class ResourceCache
         return assets;
     }
 
+    private static IEnumerator WarmRoutine()
+    {
+        yield return null;
+        string[] prefabs =
+        {
+            "Process/MusicSelect/MusicSelectProcess",
+            "Process/TrackStart/TrackStartProcess",
+            "Process/Game/GameProcess",
+            "Process/Result/ResultProcess",
+            "Process/NextTrack/NextTrackProcess",
+            "Process/ChangeScreen/Prefabs/ChangeScreen_01",
+            "Process/ChangeScreen/Prefabs/Sub_ChangeScreen",
+        };
+        GameObject musicSelectPrefab = null;
+        int pinned = 0;
+        foreach (string path in prefabs)
+        {
+            while (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1)) yield return null;
+            var req = Resources.LoadAsync<GameObject>(path);
+            if (req == null) continue;
+            while (!req.isDone) yield return null;
+            if (req.asset is GameObject go)
+            {
+                go.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+                SingleCache[typeof(GameObject).FullName + "|" + path] = go;
+                pinned++;
+                if (path.EndsWith("MusicSelectProcess", StringComparison.Ordinal)) musicSelectPrefab = go;
+                PreparedGamePool.RegisterMonitorPrefab(go, 4);
+            }
+            yield return null;
+        }
+
+        foreach (string sheet in new[] { "Process/MusicSelect/Sprites/Option", "Process/MusicSelect/Sprites/Sort" })
+        {
+            while (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1)) yield return null;
+            pinned += LoadAll<Sprite>(sheet).Length;
+            yield return null;
+        }
+
+        foreach (string rank in new[] { "D", "C", "B", "BB", "BBB", "A", "AA", "AAA", "S", "Sp", "SS", "SSp", "SSS", "SSSp" })
+        {
+            if (Load<Animator>("Process/Result/Prefabs/ClearRank/" + rank) != null) pinned++;
+        }
+
+        if (musicSelectPrefab != null) PreparedCards.BeginDualPool(musicSelectPrefab);
+        PreparedGamePool.RegisterGameNotes();
+        MelonLogger.Msg($"[DualSide] Pinned {pinned} UI assets");
+    }
+
     private static IEnumerable<CodeInstruction> RedirectResources(IEnumerable<CodeInstruction> code)
     {
-        var loadOpen = AccessTools.Method(typeof(ResourceCache), nameof(Load));
-        var loadAllOpen = AccessTools.Method(typeof(ResourceCache), nameof(LoadAll));
+        var loadOpen = AccessTools.Method(typeof(AssetWarmup), nameof(Load));
+        var loadAllOpen = AccessTools.Method(typeof(AssetWarmup), nameof(LoadAll));
         foreach (var op in code)
         {
             if (op.opcode == OpCodes.Call && op.operand is MethodInfo call && call.DeclaringType == typeof(Resources) && call.IsGenericMethod)

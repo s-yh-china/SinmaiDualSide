@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using IO;
 using MAI2.Util;
@@ -95,12 +96,10 @@ internal static class StagedStart
     private static readonly HashSet<MusicSelectMonitor> DoneMsSetData = new();
     private static readonly HashSet<MusicSelectMonitor> DoneMsMissionInit = new();
     private static readonly HashSet<DaisyChainList> DoneAdvancedInit = new();
-    private static readonly HashSet<int> PreNotesScoreSides = new();
     private static readonly Dictionary<ResultProcess, (int Frame, List<Action> List)> DeferredResultActions = new();
     private static readonly Dictionary<MusicSelectProcess, (int Frame, List<Action> List)> DeferredMusicStartSeqs = new();
 
     private static ProcessBase _activeOnStartProcess;
-    private static bool _suppressMissionInit;
     private static int _stagedCount, _preMonHits;
 
     internal static bool DeferResultMonitorSubtrees { get; private set; }
@@ -115,9 +114,6 @@ internal static class StagedStart
 
     internal static void Install(HarmonyLib.Harmony h)
     {
-        // Priority.Low so DualSideRuntime.TurnBegins switches DualSideRuntime.Current first.
-        h.Patch(AccessTools.Method(typeof(ProcessManager), nameof(ProcessManager.Update)),
-            prefix: new HarmonyMethod(typeof(StagedStart), nameof(BeforeProcessManagerUpdate)) { priority = Priority.Low });
         h.Patch(AccessTools.Method(typeof(ProcessManager), nameof(ProcessManager.AddProcess), new[] { typeof(ProcessBase), typeof(byte) }),
             postfix: new HarmonyMethod(typeof(StagedStart), nameof(AfterAddProcess)));
 
@@ -129,8 +125,6 @@ internal static class StagedStart
             prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneMsSetData)));
         if (MsInitRivalMethod != null) h.Patch(MsInitRivalMethod, prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneMsRival)));
         if (MsInitNationalMethod != null) h.Patch(MsInitNationalMethod, prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneMsNational)));
-        h.Patch(AccessTools.Method(typeof(NotesListManager), nameof(NotesListManager.CreateScore)),
-            prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipPreNotesCreateScore)));
 
         var skipAdv = new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneAdvancedInit));
         foreach (string name in new[] { "MusicSelectChainList", "NormalChainList", "MenuChainList", "GenreSelectChainList", "MusicSelectDaisyChainList" })
@@ -140,17 +134,13 @@ internal static class StagedStart
         }
 
         h.Patch(AccessTools.Method(typeof(MusicSelectMonitor), nameof(MusicSelectMonitor.Initialize), new[] { typeof(int), typeof(bool) }),
-            prefix: new HarmonyMethod(typeof(StagedStart), nameof(BeforeMsMonitorInit)),
-            finalizer: new HarmonyMethod(typeof(StagedStart), nameof(AfterMsMonitorInit)));
-        var isActiveMission = AccessTools.Method(typeof(UserData), nameof(UserData.IsActiveMission), Type.EmptyTypes);
-        if (isActiveMission != null) h.Patch(isActiveMission, prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneMsMission)));
+            transpiler: new HarmonyMethod(typeof(StagedStart), nameof(SkipPrebuiltMissionInMonitorInit)));
 
-        // Defer ResultMonitor.SetStartData and MusicSelect sub-sequence OnStartSequence by 1 frame (still behind FadeProcess).
         h.Patch(AccessTools.Method(typeof(ResultProcess), "OnStart", Type.EmptyTypes),
             prefix: new HarmonyMethod(typeof(StagedStart), nameof(EnterTrackedOnStart)),
             finalizer: new HarmonyMethod(typeof(StagedStart), nameof(ExitTrackedOnStart)));
         h.Patch(AccessTools.Method(typeof(ResultMonitor), nameof(ResultMonitor.SetStartData)),
-            prefix: new HarmonyMethod(typeof(StagedStart), nameof(DeferResultSetStartData)));
+            prefix: new HarmonyMethod(typeof(StagedStart), nameof(OnResultSetStartData)));
         h.Patch(AccessTools.Method(typeof(ResultProcess), "OnUpdate", Type.EmptyTypes),
             prefix: new HarmonyMethod(typeof(StagedStart), nameof(FlushResultAction)));
 
@@ -164,6 +154,54 @@ internal static class StagedStart
         }
         h.Patch(AccessTools.Method(typeof(MusicSelectProcess), "OnUpdate", Type.EmptyTypes),
             prefix: new HarmonyMethod(typeof(StagedStart), nameof(FlushMusicStartSeq)));
+    }
+
+    // Called directly from DualSideRuntime.TurnBegins after switching to the manager's side.
+    internal static void Step(ProcessManager mgr)
+    {
+        if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1) || mgr == null) return;
+        var list = ProcessListRef(mgr);
+        if (list == null) return;
+
+        if (ActiveJobs.TryGetValue(mgr, out var job))
+        {
+            if (HasPendingRelease(list)) return;
+            if (job.Control == null || job.Control.State == ProcessManager.ProcessState.Released)
+            {
+                CleanupJob(job);
+                ActiveJobs.Remove(mgr);
+            }
+            else
+            {
+                bool hasMore = false;
+                try { hasMore = job.Steps.MoveNext(); }
+                catch (Exception ex)
+                {
+                    MelonLogger.Warning($"[DualSide] StagedStart step failed for {job.Control.Process?.GetType().Name}: {ex}");
+                    CleanupJob(job);
+                }
+                if (!hasMore)
+                {
+                    ReadyToStart.Add(job.Control.Process);
+                    job.Control.State = ProcessManager.ProcessState.Start;
+                    ActiveJobs.Remove(mgr);
+                }
+                return;
+            }
+        }
+
+        int side = DualSideRuntime.Current;
+        for (var node = list.First; node != null; node = node.Next)
+        {
+            var ctrl = node.Value;
+            if (ctrl.State != ProcessManager.ProcessState.Start || ReadyToStart.Remove(ctrl.Process)) continue;
+            var steps = CreateSteps(ctrl.Process, side);
+            if (steps == null) continue;
+            ctrl.State = ProcessManager.ProcessState.Expried;
+            ActiveJobs[mgr] = new Job { Control = ctrl, Steps = steps };
+            _stagedCount++;
+            return;
+        }
     }
 
     internal static bool TryTakePrebuiltGameCtrl(Transform parent, out GameObject ctrl)
@@ -195,10 +233,25 @@ internal static class StagedStart
     private static bool SkipDoneMsRival(MusicSelectMonitor __instance) => MsRivalObjField?.GetValue(__instance) == null;
     private static bool SkipDoneMsNational(MusicSelectMonitor __instance) => MsNationalObjField?.GetValue(__instance) == null;
     private static bool SkipDoneAdvancedInit(DaisyChainList __instance) => !DoneAdvancedInit.Remove(__instance);
-    private static bool SkipPreNotesCreateScore() => DualSideRuntime.Current < 0 || !PreNotesScoreSides.Remove(DualSideRuntime.Current);
-    private static void BeforeMsMonitorInit(MusicSelectMonitor __instance) { if (__instance != null && DoneMsMissionInit.Remove(__instance)) _suppressMissionInit = true; }
-    private static void AfterMsMonitorInit() => _suppressMissionInit = false;
-    private static bool SkipDoneMsMission(ref bool __result) { if (!_suppressMissionInit) return true; __result = false; return false; }
+
+    public static bool ShouldInitMission(UserData userData, MusicSelectMonitor monitor) =>
+        !DoneMsMissionInit.Remove(monitor) && userData != null && userData.IsActiveMission();
+
+    private static IEnumerable<CodeInstruction> SkipPrebuiltMissionInMonitorInit(IEnumerable<CodeInstruction> code)
+    {
+        var isActiveMission = AccessTools.Method(typeof(UserData), nameof(UserData.IsActiveMission), Type.EmptyTypes);
+        var check = AccessTools.Method(typeof(StagedStart), nameof(ShouldInitMission));
+        foreach (var op in code)
+        {
+            if (isActiveMission != null && op.Calls(isActiveMission))
+            {
+                yield return new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(op);
+                yield return new CodeInstruction(OpCodes.Call, check);
+                continue;
+            }
+            yield return op;
+        }
+    }
 
     private static void EnterTrackedOnStart(ProcessBase __instance)
     {
@@ -208,9 +261,11 @@ internal static class StagedStart
 
     private static void ExitTrackedOnStart() => _activeOnStartProcess = null;
 
-    private static bool DeferResultSetStartData(ResultMonitor __instance, Animator clearRankOriginal, MusicClearrankID clearRank, int difficulty, ResultProcess.ResultScoreViewType resultScoreViewType, bool isSingle, bool isClear, int naviCharaID, bool isUtage)
+    private static bool OnResultSetStartData(ResultMonitor __instance, Animator clearRankOriginal, MusicClearrankID clearRank, int difficulty, ResultProcess.ResultScoreViewType resultScoreViewType, bool isSingle, bool isClear, int naviCharaID, bool isUtage)
     {
-        if (_activeOnStartProcess is not ResultProcess rp || __instance == null || !__instance.IsActive()) return true;
+        if (__instance == null) return true;
+        if (DualSideRuntime.Seeded && !__instance.IsActive()) return false;
+        if (_activeOnStartProcess is not ResultProcess rp) return true;
         if (!DeferredResultActions.TryGetValue(rp, out var entry)) DeferredResultActions[rp] = entry = (Time.frameCount, new List<Action>(2));
         entry.List.Add(() => __instance.SetStartData(clearRankOriginal, clearRank, difficulty, resultScoreViewType, isSingle, isClear, naviCharaID, isUtage));
         return false;
@@ -267,53 +322,6 @@ internal static class StagedStart
         return false;
     }
 
-    private static void BeforeProcessManagerUpdate(ProcessManager __instance)
-    {
-        if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1)) return;
-        var list = ProcessListRef(__instance);
-        if (list == null) return;
-
-        if (ActiveJobs.TryGetValue(__instance, out var job))
-        {
-            if (HasPendingRelease(list)) return;
-            if (job.Control == null || job.Control.State == ProcessManager.ProcessState.Released)
-            {
-                CleanupJob(job);
-                ActiveJobs.Remove(__instance);
-            }
-            else
-            {
-                bool hasMore = false;
-                try { hasMore = job.Steps.MoveNext(); }
-                catch (Exception ex)
-                {
-                    MelonLogger.Warning($"[DualSide] StagedStart step failed for {job.Control.Process?.GetType().Name}: {ex}");
-                    CleanupJob(job);
-                }
-                if (!hasMore)
-                {
-                    ReadyToStart.Add(job.Control.Process);
-                    job.Control.State = ProcessManager.ProcessState.Start;
-                    ActiveJobs.Remove(__instance);
-                }
-                return;
-            }
-        }
-
-        int side = DualSideRuntime.Current;
-        for (var node = list.First; node != null; node = node.Next)
-        {
-            var ctrl = node.Value;
-            if (ctrl.State != ProcessManager.ProcessState.Start || ReadyToStart.Remove(ctrl.Process)) continue;
-            var steps = CreateSteps(ctrl.Process, side);
-            if (steps == null) continue;
-            ctrl.State = ProcessManager.ProcessState.Expried;
-            ActiveJobs[__instance] = new Job { Control = ctrl, Steps = steps };
-            _stagedCount++;
-            return;
-        }
-    }
-
     private static void CleanupJob(Job job)
     {
         if (job?.Control?.Process == null) return;
@@ -344,7 +352,7 @@ internal static class StagedStart
 
     private static IEnumerator<bool> StageTrackStart(TrackStartProcess proc, ProcessDataContainer box)
     {
-        var prefs = ResourceCache.Load<GameObject>("Process/TrackStart/TrackStartProcess");
+        var prefs = AssetWarmup.Load<GameObject>("Process/TrackStart/TrackStartProcess");
         var left = InvokeCreateMonitor(proc, prefs, box.LeftMonitor);
         var right = InvokeCreateMonitor(proc, prefs, box.RightMonitor);
         EnqueuePreMonitors(proc, left, right);
@@ -361,14 +369,14 @@ internal static class StagedStart
 
     private static IEnumerator<bool> StageNextTrack(NextTrackProcess proc, ProcessDataContainer box)
     {
-        var prefs = ResourceCache.Load<GameObject>("Process/NextTrack/NextTrackProcess");
+        var prefs = AssetWarmup.Load<GameObject>("Process/NextTrack/NextTrackProcess");
         var left = InvokeCreateMonitor(proc, prefs, box.LeftMonitor);
         var right = InvokeCreateMonitor(proc, prefs, box.RightMonitor);
         yield return true;
 
         bool isFesta = Singleton<FestaManager>.Instance.IsFestaAppearance();
-        var mainFadePref = ResourceCache.Load<GameObject>(isFesta ? "Process/ChangeScreen/Prefabs/ChangeScreen_03" : "Process/ChangeScreen/Prefabs/ChangeScreen_01");
-        var subFadePref = ResourceCache.Load<GameObject>("Process/ChangeScreen/Prefabs/Sub_ChangeScreen");
+        var mainFadePref = AssetWarmup.Load<GameObject>(isFesta ? "Process/ChangeScreen/Prefabs/ChangeScreen_03" : "Process/ChangeScreen/Prefabs/ChangeScreen_01");
+        var subFadePref = AssetWarmup.Load<GameObject>("Process/ChangeScreen/Prefabs/Sub_ChangeScreen");
 
         var m0 = left.GetComponent<NextTrackMonitor>();
         var m1 = right.GetComponent<NextTrackMonitor>();
@@ -384,7 +392,7 @@ internal static class StagedStart
 
     private static IEnumerator<bool> StageGame(GameProcess proc, ProcessDataContainer box, int side)
     {
-        var prefs = ResourceCache.Load<GameObject>("Process/Game/GameProcess");
+        var prefs = AssetWarmup.Load<GameObject>("Process/Game/GameProcess");
         var left = InvokeCreateMonitor(proc, prefs, box.LeftMonitor);
         var right = InvokeCreateMonitor(proc, prefs, box.RightMonitor);
         EnqueuePreMonitors(proc, left, right);
@@ -400,7 +408,7 @@ internal static class StagedStart
 
     private static IEnumerator<bool> StageResult(ResultProcess proc, ProcessDataContainer box, int side)
     {
-        var prefs = ResourceCache.Load<GameObject>("Process/Result/ResultProcess");
+        var prefs = AssetWarmup.Load<GameObject>("Process/Result/ResultProcess");
         GameObject left = null, right = null;
         if (side == 0) right = InvokeCreateMonitor(proc, prefs, box.RightMonitor);
         else left = InvokeCreateMonitor(proc, prefs, box.LeftMonitor);
@@ -431,7 +439,7 @@ internal static class StagedStart
 
     private static IEnumerator<bool> StageMusicSelect(MusicSelectProcess proc, ProcessDataContainer box, int side)
     {
-        var prefs = ResourceCache.Load<GameObject>("Process/MusicSelect/MusicSelectProcess");
+        var prefs = AssetWarmup.Load<GameObject>("Process/MusicSelect/MusicSelectProcess");
         var left = InvokeCreateMonitor(proc, prefs, box.LeftMonitor);
         var right = InvokeCreateMonitor(proc, prefs, box.RightMonitor);
         EnqueuePreMonitors(proc, left, right);
@@ -524,10 +532,6 @@ internal static class StagedStart
             MsInitNationalMethod?.Invoke(hiddenMon, null);
             yield return true;
         }
-
-        Singleton<NotesListManager>.Instance.CreateScore();
-        PreNotesScoreSides.Add(side);
-        yield return true;
     }
 
     private static void InstantiateMsSubPrefab(MusicSelectMonitor mon, MusicSelectProcess proc, int side,

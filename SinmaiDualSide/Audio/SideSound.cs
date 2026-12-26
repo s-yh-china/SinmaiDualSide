@@ -42,11 +42,13 @@ internal static class SideSound
         Pre(typeof(SoundManager), nameof(SoundManager.SetPartnerVoiceCue), nameof(OwnTarget));
 
         var ctrl = typeof(SoundCtrl);
-        foreach (string name in new[] { "Stop", "Pause", "Seek", "SetVolume", "SetAisac", "ClearAisac", "ClearAisacAll" }) Pre(ctrl, name, nameof(OwnPlayer));
+        foreach (string name in new[] { "Pause", "Seek", "SetVolume", "SetAisac", "ClearAisac", "ClearAisacAll" }) Pre(ctrl, name, nameof(OwnPlayer));
         foreach (string name in new[] { "GetPlayTiming", "IsPlaying", "IsPlayEnd" }) Pre(ctrl, name, nameof(AskPlayer));
-        foreach (string name in new[] { "LoadCueSheet", "UnloadCueSheet" }) Pre(ctrl, name, nameof(OwnSheet));
+        Pre(ctrl, "Stop", nameof(OnStop), new[] { typeof(int), typeof(bool) });
+        Pre(ctrl, "LoadCueSheet", nameof(OnLoadCueSheet), new[] { typeof(int), typeof(string) });
+        Pre(ctrl, "UnloadCueSheet", nameof(OnUnloadCueSheet), new[] { typeof(int) });
+        Pre(ctrl, "Play", nameof(OnPlay), new[] { typeof(SoundCtrl.PlaySetting) });
         Pre(ctrl, "SetHeadPhoneVolume", nameof(OwnHeadphone));
-        Pre(ctrl, "Play", nameof(OwnMaster));
         foreach (string name in new[] { "SetMasterVolume", "ResetMasterVolume" })
             h.Patch(AccessTools.Method(ctrl, name), postfix: new HarmonyMethod(typeof(SideSound), nameof(KeepMaster)));
 
@@ -118,7 +120,34 @@ internal static class SideSound
     private static void AskVoice(ref Player playerID) { if (playerID == Player.Music) playerID = (Player)MusicVoice; }
     private static bool OwnPlayer(ref int playerID) { AskPlayer(ref playerID); return Mine(playerID); }
     private static void AskPlayer(ref int playerID) { if (playerID == Music) playerID = MusicVoice; }
-    private static void OwnSheet(ref int id) { if (DualSideRuntime.Current == 1 && id == MusicSheet) id = MusicSheetB; }
+    private static void MapSheet(ref int id) { if (DualSideRuntime.Current == 1 && id == MusicSheet) id = MusicSheetB; }
+
+    private static bool OnStop(ref int playerID)
+    {
+        AskPlayer(ref playerID);
+        if (!Mine(playerID)) return false;
+        AsyncCueSheet.OnStop(playerID);
+        return true;
+    }
+
+    private static bool OnLoadCueSheet(SoundCtrl __instance, ref int id, string filePath, ref bool __result)
+    {
+        MapSheet(ref id);
+        return AsyncCueSheet.OnLoad(__instance, id, filePath, ref __result);
+    }
+
+    private static bool OnUnloadCueSheet(SoundCtrl __instance, ref int id)
+    {
+        MapSheet(ref id);
+        return AsyncCueSheet.OnUnload(__instance, id);
+    }
+
+    private static bool OnPlay(SoundCtrl.PlaySetting setting, ref float ____masterVolume)
+    {
+        int owner = Owner(setting.PlayerID);
+        if (DualSideRuntime.Seeded && owner >= 0) ____masterVolume = Master[owner];
+        return AsyncCueSheet.OnPlay(setting);
+    }
 
     private static bool OwnTarget(ref int target)
     {
@@ -141,12 +170,6 @@ internal static class SideSound
     {
         if (DualSideRuntime.Current != 1) Master[0] = ____masterVolume;
         if (DualSideRuntime.Current != 0) Master[1] = ____masterVolume;
-    }
-
-    private static void OwnMaster(SoundCtrl.PlaySetting setting, ref float ____masterVolume)
-    {
-        int owner = Owner(setting.PlayerID);
-        if (DualSideRuntime.Seeded && owner >= 0) ____masterVolume = Master[owner];
     }
 
     private static bool PatchAcfFile(CriFsBinder binder, string acfPath)

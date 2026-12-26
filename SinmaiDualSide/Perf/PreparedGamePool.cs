@@ -75,7 +75,7 @@ internal static class PreparedGamePool
         }
 
         var skipInactive = new HarmonyMethod(typeof(PreparedGamePool), nameof(SkipInactiveResultMonitor));
-        foreach (string name in new[] { "InitRivalScore", "SetRivalScore", "SetStartData" })
+        foreach (string name in new[] { "InitRivalScore", "SetRivalScore" })
         {
             var m = AccessTools.Method(typeof(ResultMonitor), name);
             if (m != null) h.Patch(m, prefix: skipInactive);

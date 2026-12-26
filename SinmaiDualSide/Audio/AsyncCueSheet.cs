@@ -3,18 +3,15 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
-using MAI2.Util;
 using Manager;
 using MelonLoader;
-using Monitor;
-using Process;
 using SinmaiDualSide.Core;
 using UnityEngine;
 using Type = System.Type;
 
 namespace SinmaiDualSide.Audio;
 
-// Expands CRI binder/stream pools and loads cue sheets asynchronously via CriAtomExAcbLoader so song scrolling never stalls.
+// Expands CRI binder/stream pools and loads cue sheets asynchronously via CriAtomExAcbLoader (invoked directly by SideSound).
 internal static class AsyncCueSheet
 {
     private sealed class SlotState
@@ -37,25 +34,20 @@ internal static class AsyncCueSheet
     private static readonly Dictionary<int, SlotState> Slots = new();
     private static readonly List<CriAtomExAcbLoader> AbandonedLoaders = new();
     private static readonly List<DelayedDispose> DelayedDisposes = new();
-    private static readonly Dictionary<GameProcess, (float Since, bool Logged)> InitWatch = new();
 
-    private static FieldInfo _acbsField, _playersField, _acbField, _gameSeqField, _gameMovieField, _gameMonitorsField;
+    private static FieldInfo _acbsField, _acbField;
     private static Type _acbObjType;
     private static MethodInfo _loadMethod, _playMethod;
-    private static bool _replaying, _syncFallback;
+    private static bool _enabled, _replaying, _syncFallback;
     private static int _asyncComplete, _asyncError, _cacheHits, _deferredPlays;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
         _acbsField = AccessTools.Field(typeof(SoundCtrl), "_acbs");
-        _playersField = AccessTools.Field(typeof(SoundCtrl), "_players");
         _acbObjType = typeof(SoundCtrl).GetNestedType("AcbObj", BindingFlags.NonPublic);
         _acbField = _acbObjType == null ? null : AccessTools.Field(_acbObjType, "Acb");
         _loadMethod = AccessTools.Method(typeof(SoundCtrl), "LoadCueSheet", new[] { typeof(int), typeof(string) });
         _playMethod = AccessTools.Method(typeof(SoundCtrl), "Play", new[] { typeof(SoundCtrl.PlaySetting) });
-        _gameSeqField = AccessTools.Field(typeof(GameProcess), "_sequence");
-        _gameMovieField = AccessTools.Field(typeof(GameProcess), "_gameMovie");
-        _gameMonitorsField = AccessTools.Field(typeof(GameProcess), "_monitors");
         if (_acbsField == null || _acbObjType == null || _acbField == null || _loadMethod == null || _playMethod == null)
         {
             MelonLogger.Warning("[DualSide] AsyncCueSheet fields missing; disabled");
@@ -66,21 +58,10 @@ internal static class AsyncCueSheet
             prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(ExpandCriFsConfig)));
         h.Patch(AccessTools.Method(typeof(CriWareInitializer), nameof(CriWareInitializer.InitializeAtom), new[] { typeof(CriAtomConfig) }),
             prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(ExpandCriAtomConfig)));
+        h.Patch(AccessTools.Method(typeof(SoundCtrl), "Execute"),
+            prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(PollLoaders)));
 
-        // Priority.Low so SideSound remaps AcbID / PlayerID before we inspect them.
-        h.Patch(_loadMethod, prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(BeforeLoad)) { priority = Priority.Low });
-        h.Patch(AccessTools.Method(typeof(SoundCtrl), "UnloadCueSheet", new[] { typeof(int) }),
-            prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(BeforeUnload)) { priority = Priority.Low });
-        h.Patch(_playMethod, prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(BeforePlay)) { priority = Priority.Low });
-        h.Patch(AccessTools.Method(typeof(SoundCtrl), "Stop", new[] { typeof(int), typeof(bool) }),
-            prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(BeforeStop)) { priority = Priority.Low });
-        h.Patch(AccessTools.Method(typeof(SoundCtrl), "Execute"), prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(PollLoaders)));
-
-        h.Patch(AccessTools.Method(typeof(GameProcess), "OnUpdate", Type.EmptyTypes),
-            postfix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(WatchGameInitStuck)));
-        h.Patch(AccessTools.Method(typeof(GameProcess), "OnRelease", Type.EmptyTypes),
-            postfix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(ClearGameInitWatch)));
-
+        _enabled = true;
         MelonLogger.Msg("[DualSide] AsyncCueSheet active (CriAtomExAcbLoader)");
     }
 
@@ -110,8 +91,9 @@ internal static class AsyncCueSheet
         foreach (var slot in Slots.Values) slot.LoadedPath = null;
     }
 
-    private static void InvalidateSlot(SoundCtrl ctrl, int acbId)
+    internal static void InvalidateSlot(SoundCtrl ctrl, int acbId)
     {
+        if (!_enabled) return;
         var slot = Slot(acbId);
         AbandonLoader(slot);
         slot.Loading = false;
@@ -127,6 +109,15 @@ internal static class AsyncCueSheet
         }
     }
 
+    internal static string DescribeSlot(int acbId)
+    {
+        string binds = GetBinderUsage(out int cur, out int limit) ? $" binds={cur}/{limit} delayed={DelayedDisposes.Count}" : "";
+        string slotDesc = Slots.TryGetValue(acbId, out var s)
+            ? $"loading={s.Loading} pending={s.HasPendingPlay} loaded={s.LoadedPath ?? "null"}"
+            : "none";
+        return slotDesc + binds;
+    }
+
     internal static void Shutdown()
     {
         MelonLogger.Msg($"[DualSide] AsyncCueSheet stats: complete={_asyncComplete} cacheHits={_cacheHits} deferredPlays={_deferredPlays} errors={_asyncError}");
@@ -140,6 +131,116 @@ internal static class AsyncCueSheet
         AbandonedLoaders.Clear();
         foreach (var d in DelayedDisposes) { try { d.Target.Dispose(); } catch { } }
         DelayedDisposes.Clear();
+    }
+
+    internal static bool OnLoad(SoundCtrl ctrl, int id, string filePath, ref bool result)
+    {
+        if (!_enabled || _syncFallback) return true;
+        var acbs = Acbs(ctrl);
+        var slot = Slot(id);
+
+        if (!DualSideRuntime.Seeded)
+        {
+            AbandonLoader(slot);
+            slot.Loading = false;
+            slot.HasPendingPlay = false;
+            slot.LoadedPath = filePath;
+            return true;
+        }
+
+        if (!slot.Loading && string.Equals(slot.LoadedPath, filePath, StringComparison.Ordinal) && acbs.Contains(id)
+            && _acbField.GetValue(acbs[id]) is CriAtomExAcb liveAcb && liveAcb.isAvailable)
+        {
+            _cacheHits++;
+            result = true;
+            return false;
+        }
+
+        if (slot.Loading && slot.Loader != null && string.Equals(slot.LoadingPath, filePath, StringComparison.Ordinal))
+        {
+            slot.HasPendingPlay = false;
+            result = true;
+            return false;
+        }
+
+        AbandonLoader(slot);
+        slot.HasPendingPlay = false;
+        slot.LoadedPath = null;
+
+        if (acbs.Contains(id))
+        {
+            var old = acbs[id];
+            acbs.Remove(id);
+            DeferDisposeAcbObj(old);
+        }
+
+        // Guard against CriFs binder exhaustion: LoadAcbFileAsync silently completes with an unbound zombie ACB when binds == limit.
+        if (GetBinderUsage(out int cur, out int limit) && cur >= limit - 2)
+        {
+            ReapAbandonedLoaders();
+            ReapDelayedDisposes(int.MaxValue, drainAll: true);
+            if (GetBinderUsage(out cur, out limit) && cur >= limit)
+            {
+                MelonLogger.Warning($"[DualSide] CriFs binders full ({cur}/{limit}) before LoadAcbFileAsync; sync fallback");
+                slot.Loading = false;
+                return true;
+            }
+        }
+
+        try
+        {
+            var loader = CriAtomExAcbLoader.LoadAcbFileAsync(null, filePath + ".acb", filePath + ".awb", false);
+            if (loader == null) { slot.Loading = false; return true; }
+            slot.Loader = loader;
+            slot.LoadingPath = filePath;
+            slot.Loading = true;
+            result = true;
+            return false;
+        }
+        catch (Exception ex)
+        {
+            MelonLogger.Warning($"[DualSide] LoadAcbFileAsync failed ({filePath}): {ex.Message}");
+            slot.Loading = false;
+            return true;
+        }
+    }
+
+    internal static bool OnUnload(SoundCtrl ctrl, int id)
+    {
+        if (!_enabled) return true;
+        var acbs = Acbs(ctrl);
+        var slot = Slot(id);
+        AbandonLoader(slot);
+        slot.Loading = false;
+        slot.HasPendingPlay = false;
+        slot.LoadedPath = null;
+
+        if (!DualSideRuntime.Seeded) return true;
+        if (acbs.Contains(id))
+        {
+            var old = acbs[id];
+            acbs.Remove(id);
+            DeferDisposeAcbObj(old);
+        }
+        return false;
+    }
+
+    internal static bool OnPlay(SoundCtrl.PlaySetting setting)
+    {
+        if (!_enabled || _replaying || !DualSideRuntime.Seeded) return true;
+        if (!Slots.TryGetValue(setting.AcbID, out var slot) || !slot.Loading) return true;
+        slot.PendingPlay = CloneSetting(setting);
+        slot.HasPendingPlay = true;
+        slot.PendingSide = DualSideRuntime.Current;
+        return false;
+    }
+
+    internal static void OnStop(int playerID)
+    {
+        if (!_enabled || !DualSideRuntime.Seeded) return;
+        foreach (var slot in Slots.Values)
+            if (slot.HasPendingPlay && slot.PendingPlay.PlayerID == playerID)
+                slot.HasPendingPlay = false;
     }
 
     private static SlotState Slot(int acbId)
@@ -175,115 +276,6 @@ internal static class AsyncCueSheet
         slot.LoadingPath = null;
     }
 
-    private static bool BeforeLoad(SoundCtrl __instance, int id, string filePath, ref bool __result)
-    {
-        if (_syncFallback) return true;
-        var acbs = Acbs(__instance);
-        var slot = Slot(id);
-
-        if (!DualSideRuntime.Seeded)
-        {
-            AbandonLoader(slot);
-            slot.Loading = false;
-            slot.HasPendingPlay = false;
-            slot.LoadedPath = filePath;
-            return true;
-        }
-
-        if (!slot.Loading && string.Equals(slot.LoadedPath, filePath, StringComparison.Ordinal) && acbs.Contains(id)
-            && _acbField.GetValue(acbs[id]) is CriAtomExAcb liveAcb && liveAcb.isAvailable)
-        {
-            _cacheHits++;
-            __result = true;
-            return false;
-        }
-
-        if (slot.Loading && slot.Loader != null && string.Equals(slot.LoadingPath, filePath, StringComparison.Ordinal))
-        {
-            slot.HasPendingPlay = false;
-            __result = true;
-            return false;
-        }
-
-        AbandonLoader(slot);
-        slot.HasPendingPlay = false;
-        slot.LoadedPath = null;
-
-        if (acbs.Contains(id))
-        {
-            var old = acbs[id];
-            acbs.Remove(id);
-            DeferDisposeAcbObj(old);
-        }
-
-        // Guard against CriFs binder exhaustion: LoadAcbFileAsync silently completes with an unbound zombie ACB when binds == limit.
-        if (GetBinderUsage(out int cur, out int limit) && cur >= limit - 2)
-        {
-            ReapAbandonedLoaders();
-            ReapDelayedDisposes(int.MaxValue, drainAll: true);
-            if (GetBinderUsage(out cur, out limit) && cur >= limit)
-            {
-                MelonLogger.Warning($"[DualSide] CriFs binders full ({cur}/{limit}) before LoadAcbFileAsync; sync fallback");
-                slot.Loading = false;
-                return true;
-            }
-        }
-
-        try
-        {
-            var loader = CriAtomExAcbLoader.LoadAcbFileAsync(null, filePath + ".acb", filePath + ".awb", false);
-            if (loader == null) { slot.Loading = false; return true; }
-            slot.Loader = loader;
-            slot.LoadingPath = filePath;
-            slot.Loading = true;
-            __result = true;
-            return false;
-        }
-        catch (Exception ex)
-        {
-            MelonLogger.Warning($"[DualSide] LoadAcbFileAsync failed ({filePath}): {ex.Message}");
-            slot.Loading = false;
-            return true;
-        }
-    }
-
-    private static bool BeforeUnload(SoundCtrl __instance, int id)
-    {
-        var acbs = Acbs(__instance);
-        var slot = Slot(id);
-        AbandonLoader(slot);
-        slot.Loading = false;
-        slot.HasPendingPlay = false;
-        slot.LoadedPath = null;
-
-        if (!DualSideRuntime.Seeded) return true;
-        if (acbs.Contains(id))
-        {
-            var old = acbs[id];
-            acbs.Remove(id);
-            DeferDisposeAcbObj(old);
-        }
-        return false;
-    }
-
-    private static bool BeforePlay(SoundCtrl.PlaySetting setting)
-    {
-        if (_replaying || !DualSideRuntime.Seeded) return true;
-        if (!Slots.TryGetValue(setting.AcbID, out var slot) || !slot.Loading) return true;
-        slot.PendingPlay = CloneSetting(setting);
-        slot.HasPendingPlay = true;
-        slot.PendingSide = DualSideRuntime.Current;
-        return false;
-    }
-
-    private static void BeforeStop(int playerID)
-    {
-        if (!DualSideRuntime.Seeded) return;
-        foreach (var slot in Slots.Values)
-            if (slot.HasPendingPlay && slot.PendingPlay.PlayerID == playerID)
-                slot.HasPendingPlay = false;
-    }
-
     private static bool GetBinderUsage(out int cur, out int limit)
     {
         cur = 0; limit = 0;
@@ -313,13 +305,14 @@ internal static class AsyncCueSheet
         }
     }
 
+    // Releases oldest ready ACBs first (FIFO) so faded-out sheets free CriFs binders without blocking.
     private static void ReapDelayedDisposes(int frame, bool drainAll)
     {
-        for (int i = DelayedDisposes.Count - 1; i >= 0; i--)
+        for (int i = 0; i < DelayedDisposes.Count;)
         {
-            if (!drainAll && frame < DelayedDisposes[i].ReadyFrame) continue;
+            if (!drainAll && frame < DelayedDisposes[i].ReadyFrame) { i++; continue; }
             var target = DelayedDisposes[i].Target;
-            if (target != null && target.isAvailable && !target.IsReadyToRelease()) continue;
+            if (target != null && target.isAvailable && !target.IsReadyToRelease()) { i++; continue; }
             DelayedDisposes.RemoveAt(i);
             try { target?.Dispose(); } catch { }
             if (!drainAll) break;
@@ -405,69 +398,5 @@ internal static class AsyncCueSheet
                 DualSideRuntime.Switch(was);
             }
         }
-    }
-
-    private static void WatchGameInitStuck(GameProcess __instance)
-    {
-        if (__instance == null || _gameSeqField == null) return;
-        if (Convert.ToInt32(_gameSeqField.GetValue(__instance)) != 0) { InitWatch.Remove(__instance); return; }
-
-        float now = Time.realtimeSinceStartup;
-        if (!InitWatch.TryGetValue(__instance, out var st)) { InitWatch[__instance] = (now, false); return; }
-        if (st.Logged || now - st.Since < 3.0f) return;
-
-        InitWatch[__instance] = (st.Since, true);
-        bool musicPrep = SoundManager.IsMusicPrepare();
-        var movie = _gameMovieField?.GetValue(__instance) as MovieController;
-        bool moviePrep = movie != null && movie.IsMoviePrepare(0);
-        var mons = _gameMonitorsField?.GetValue(__instance) as GameMonitor[];
-        bool m0 = mons != null && mons.Length > 0 && mons[0] != null && mons[0].IsReady();
-        bool m1 = mons != null && mons.Length > 1 && mons[1] != null && mons[1].IsReady();
-        int side = DualSideRuntime.Current;
-        int song = side is 0 or 1 ? GameManager.SelectMusicID[side] : GameManager.SelectMusicID[0];
-        MelonLogger.Warning($"[DualSide] GameProcess Init stuck >3s: side={side + 1}P song={song} musicPrep={musicPrep} moviePrep={moviePrep} mon0Ready={m0} mon1Ready={m1} {DescribeSoundState(side)}");
-
-        if (!musicPrep && moviePrep && song > 0)
-        {
-            var music = Singleton<DataManager>.Instance.GetMusic(song);
-            if (music != null)
-            {
-                int acbId = side == 1 ? (int)SoundManager.AcbID.Max : (int)SoundManager.AcbID.Music;
-                InvalidateSlot(Singleton<SoundCtrl>.Instance, acbId);
-                MelonLogger.Warning($"[DualSide] Retrying SoundManager.MusicPrepare({music.cueName.id}) for {side + 1}P");
-                SoundManager.MusicPrepare(music.cueName.id);
-            }
-        }
-    }
-
-    private static void ClearGameInitWatch(GameProcess __instance)
-    {
-        if (__instance != null) InitWatch.Remove(__instance);
-    }
-
-    private static string DescribeSoundState(int side)
-    {
-        try
-        {
-            var ctrl = Singleton<SoundCtrl>.Instance;
-            int playerId = side == 1 ? (int)SoundManager.PlayerID.SystemEnd : (int)SoundManager.PlayerID.Music;
-            int acbId = side == 1 ? (int)SoundManager.AcbID.Max : (int)SoundManager.AcbID.Music;
-            var players = _playersField?.GetValue(ctrl) as IDictionary;
-            var acbs = _acbsField?.GetValue(ctrl) as IDictionary;
-            string pStatus = "missing";
-            if (players != null && players.Contains(playerId))
-            {
-                var pObj = players[playerId];
-                var cri = AccessTools.Field(pObj.GetType(), "Player")?.GetValue(pObj) as CriAtomExPlayer;
-                pStatus = cri != null ? cri.GetStatus().ToString() : "nullCri";
-            }
-            bool hasAcb = acbs != null && acbs.Contains(acbId);
-            string binds = GetBinderUsage(out int cur, out int limit) ? $" binds={cur}/{limit} delayed={DelayedDisposes.Count}" : "";
-            string slotDesc = Slots.TryGetValue(acbId, out var s)
-                ? $"loading={s.Loading} pending={s.HasPendingPlay} loaded={s.LoadedPath ?? "null"}"
-                : "none";
-            return $"pid={playerId} pStatus={pStatus} acbId={acbId} hasAcb={hasAcb} slot=[{slotDesc}{binds}]";
-        }
-        catch (Exception ex) { return $"diagErr={ex.Message}"; }
     }
 }
