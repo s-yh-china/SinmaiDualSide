@@ -54,6 +54,9 @@ internal static class BenchRunner
     private static readonly FieldInfo EntryScreenButtonsField = AccessTools.Field(typeof(EntryScreen), "Buttons");
     private static readonly FieldInfo PhotoSeqField = AccessTools.Field(typeof(PhotoShootProcess), "_photoSequences");
     private static readonly FieldInfo GameSeqField = AccessTools.Field(typeof(GameProcess), "_sequence");
+    private static readonly FieldInfo GameMovieField = AccessTools.Field(typeof(GameProcess), "_gameMovie");
+    private static readonly FieldInfo GameMonitorsField = AccessTools.Field(typeof(GameProcess), "_monitors");
+    private static float _p1GameStuckLogAt;
 
     private static readonly HashSet<JvsButtonID> HeldButtons = new();
     private static readonly HashSet<JvsButtonID> TriggerButtons = new();
@@ -156,11 +159,9 @@ internal static class BenchRunner
 
     private static void TouchDown(int __0, Area __1, ref bool __result)
     {
-        if (__result || __0 is not (0 or 1)) return;
+        if (__result || __0 is not (0 or 1) || Time.frameCount != _triggerFrame) return;
         ulong bit = 1UL << (int)__1;
-        if ((TouchMask[__0] & bit) == 0) return;
-        TouchMask[__0] &= ~bit;
-        __result = true;
+        if ((TouchMask[__0] & bit) != 0) __result = true;
     }
 
     private static void AfterGameUpdate()
@@ -415,19 +416,31 @@ internal static class BenchRunner
 
     private static void StepDrive1P(float now)
     {
-        if (IsInGamePlay(_mgrA))
+        if (FindProcess<GameProcess>(_mgrA) is { } gpA)
         {
-            if (_p1PlaySince < 0f)
+            string seq = GameSeqField?.GetValue(gpA)?.ToString() ?? "?";
+            if (seq == "Play")
             {
-                _p1PlaySince = now;
-                MelonLogger.Msg("[Bench] 1P entered GameSequence.Play, waiting 5s before finishing 2P");
+                if (_p1PlaySince < 0f)
+                {
+                    _p1PlaySince = now;
+                    MelonLogger.Msg("[Bench] 1P entered GameSequence.Play, waiting 5s before finishing 2P");
+                    return;
+                }
+                if (now - _p1PlaySince < 5.0f) return;
+                _p2SkipSent = false;
+                _p2PostScrolls = 0;
+                SetStage(Stage.Finish2P, now, "1P actively playing");
+                _nextActionAt = now + 1.0f;
                 return;
             }
-            if (now - _p1PlaySince < 5.0f) return;
-            _p2SkipSent = false;
-            _p2PostScrolls = 0;
-            SetStage(Stage.Finish2P, now, "1P actively playing");
-            _nextActionAt = now + 1.0f;
+            if (now >= _p1GameStuckLogAt)
+            {
+                _p1GameStuckLogAt = now + 2.0f;
+                var movie = GameMovieField?.GetValue(gpA) as MovieController;
+                var mons = GameMonitorsField?.GetValue(gpA) as Monitor.GameMonitor[];
+                MelonLogger.Msg($"[Bench] 1P GameProcess waiting: seq={seq} musicPrep={SoundManager.IsMusicPrepare()} moviePrep={movie?.IsMoviePrepare(0)} mon0={mons?[0]?.IsReady()} mon1={mons?[1]?.IsReady()}");
+            }
             return;
         }
         _p1PlaySince = -1f;
