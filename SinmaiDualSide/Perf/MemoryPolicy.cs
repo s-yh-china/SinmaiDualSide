@@ -1,7 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Reflection;
-using System.Reflection.Emit;
 using HarmonyLib;
 using Manager;
 using MelonLoader;
@@ -30,7 +26,7 @@ internal static class MemoryPolicy
     internal static void Install(HarmonyLib.Harmony h)
     {
         var polite = new HarmonyMethod(typeof(MemoryPolicy), nameof(PoliteCollection));
-        foreach (string name in new[] { "OnStart", "OnRelease", "ForceGC" })
+        foreach (var name in new[] { "OnStart", "OnRelease", "ForceGC" })
             h.Patch(AccessTools.Method(typeof(GameProcess), name), transpiler: polite);
         foreach (var type in new[] { typeof(AdvertiseProcess), typeof(EntryProcess), typeof(CollectionProcess), typeof(PlInformationProcess), typeof(TutorialProcess) })
             h.Patch(AccessTools.Method(type, "OnStart", Type.EmptyTypes), transpiler: polite);
@@ -67,7 +63,7 @@ internal static class MemoryPolicy
     private static bool BeforeUnloadUnusedAndGC()
     {
         if (!DualSideRuntime.Seeded) return true;
-        long heap = GC.GetTotalMemory(false);
+        var heap = GC.GetTotalMemory(false);
         if (heap - _heapAfter < HeldGarbageLimit)
         {
             _pendingCleanup = true;
@@ -84,20 +80,20 @@ internal static class MemoryPolicy
 
     private static void SetGcMode(GarbageCollector.Mode mode)
     {
-        int side = DualSideRuntime.Current < 0 ? 0 : DualSideRuntime.Current;
+        var side = DualSideRuntime.Current < 0 ? 0 : DualSideRuntime.Current;
         NoGc[side] = mode == GarbageCollector.Mode.Disabled;
         GarbageCollector.GCMode = NoGc[0] || NoGc[1] ? GarbageCollector.Mode.Disabled : GarbageCollector.Mode.Enabled;
     }
 
     private static void Collect()
     {
-        long heap = GC.GetTotalMemory(false);
+        var heap = GC.GetTotalMemory(false);
         if (DualSideRuntime.Seeded && heap - _heapAfter < HeldGarbageLimit)
         {
             _pendingCleanup = true;
             return;
         }
-        bool busy = DualSideRuntime.Current >= 0 && NoGc[1 - DualSideRuntime.Current];
+        var busy = DualSideRuntime.Current >= 0 && NoGc[1 - DualSideRuntime.Current];
         var mode = GarbageCollector.GCMode;
         if (busy) { GarbageCollector.GCMode = GarbageCollector.Mode.Enabled; MelonLogger.Warning($"[DualSide] Heap {heap >> 20} MB, forcing GC during song"); }
         GC.Collect();

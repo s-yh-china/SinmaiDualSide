@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using MAI2.Util;
@@ -14,24 +11,24 @@ namespace SinmaiDualSide.Core;
 // Swaps credit-scoped statics and singleton fields between Side A (in-place) and Side B (shadow slots).
 internal sealed class SideState
 {
-    private static readonly HashSet<string> Machine = new()
-    {
+    private static readonly HashSet<string> Machine =
+    [
         "StreamingAssetsPath", "IsGotoSystemTest", "IsGotoReboot", "IsException", "IsGotoSystemError", "IsErrorMode",
         "IsGameProcMode", "IsInitializeEnd", "_gameMasterPreTime", "_gameMasterTime", "_gameMasterFrame",
-        "_gameMasterAddFrame", "_gameMasterPreRealTime", "_gameMasterTimeD", "_gameMasterPreTimeD",
-    };
+        "_gameMasterAddFrame", "_gameMasterPreRealTime", "_gameMasterTimeD", "_gameMasterPreTimeD"
+    ];
 
     private static readonly Type[] WholeManagers =
-    {
+    [
         typeof(CourseManager), typeof(GamePlayManager), typeof(GhostManager), typeof(MissionManager), typeof(NetDataManager),
-        typeof(NotesListManager), typeof(TicketManager), typeof(UserDataManager), typeof(SpecialEffectManager), typeof(MagicalPassManager),
-    };
+        typeof(NotesListManager), typeof(TicketManager), typeof(UserDataManager), typeof(SpecialEffectManager), typeof(MagicalPassManager)
+    ];
 
     private static readonly string[] MapFields =
-    {
+    [
         "RefUserMapList", "RefExistMapIDList", "IsCallAwake", "IsNeedAwake", "RefConvertUserMapList",
-        "IsConvertMapDistance", "TicketID", "<IsCreateMapData>k__BackingField",
-    };
+        "IsConvertMapDistance", "TicketID", "<IsCreateMapData>k__BackingField"
+    ];
 
     private abstract class Slot
     {
@@ -46,7 +43,7 @@ internal sealed class SideState
         private readonly AccessTools.FieldRef<T> _at;
         private T _other;
         public StaticSlot(FieldInfo field, object other) { _at = AccessTools.StaticFieldRefAccess<T>(field); _other = (T)other; }
-        internal override void Trade() { ref T here = ref _at(); T kept = here; here = _other; _other = kept; }
+        internal override void Trade() { ref var here = ref _at(); (_other, here) = (here, _other); }
         internal override void HandOver() => _other = (T)Seats.Over(_at(), _other);
         internal override void HandBack() => Seats.Back(_at(), _other);
     }
@@ -64,7 +61,7 @@ internal sealed class SideState
             _other = (T)other;
         }
 
-        internal override void Trade() { ref T here = ref _at(_owner); T kept = here; here = _other; _other = kept; }
+        internal override void Trade() { ref var here = ref _at(_owner); (_other, here) = (here, _other); }
         internal override void HandOver() => _other = (T)Seats.Over(_at(_owner), _other);
         internal override void HandBack() => Seats.Back(_at(_owner), _other);
     }
@@ -80,9 +77,8 @@ internal sealed class SideState
                 var item = table.GetType().GetElementType();
                 if (Plain(item)) return table.Clone();
                 if (table.Rank != 1 || table.Length < 2) return here;
-                var seats = other as Array;
-                if (seats == null || seats.Length != table.Length) seats = Array.CreateInstance(item, table.Length);
-                for (int i = 0; i < table.Length; i++)
+                var seats = other is Array arr && arr.Length == table.Length ? arr : Array.CreateInstance(item, table.Length);
+                for (var i = 0; i < table.Length; i++)
                     if (seats.GetValue(i) == null && table.GetValue(i) != null) seats.SetValue(Blank(item), i);
                 Swap(table, seats);
                 return seats;
@@ -103,7 +99,7 @@ internal sealed class SideState
             else Swap(table, seats);
         }
 
-        private static void Swap(Array a, Array b) { object kept = a.GetValue(1); a.SetValue(b.GetValue(1), 1); b.SetValue(kept, 1); }
+        private static void Swap(Array a, Array b) { var kept = a.GetValue(1); a.SetValue(b.GetValue(1), 1); b.SetValue(kept, 1); }
 
         private static object Blank(Type item)
         {
@@ -120,11 +116,10 @@ internal sealed class SideState
     internal SideState()
     {
         var slots = new List<Slot>();
-        void Add(Slot slot, bool credit) { slot.Credit = credit; slots.Add(slot); }
 
         foreach (var field in Statics(typeof(GameManager)))
         {
-            string name = field.Name[0] == '<' ? field.Name.Substring(1, field.Name.IndexOf('>') - 1) : field.Name;
+            var name = field.Name[0] == '<' ? field.Name.Substring(1, field.Name.IndexOf('>') - 1) : field.Name;
             if (!Machine.Contains(name)) Add(OfStatic(field), true);
         }
         foreach (var field in Statics(typeof(NotesManager))) Add(OfStatic(field), false);
@@ -140,7 +135,7 @@ internal sealed class SideState
         }
 
         var maps = Singleton<MapMaster>.Instance;
-        foreach (string name in MapFields)
+        foreach (var name in MapFields)
         {
             var field = Need(typeof(MapMaster), name);
             Add(OfMember(maps, field, field.FieldType.IsValueType ? Activator.CreateInstance(field.FieldType) : null), true);
@@ -155,7 +150,10 @@ internal sealed class SideState
         Add(OfMember(am, Need(typeof(AmManager), "<AimeReader>k__BackingField"), ReaderB), false);
 
         CollectPerSideAttributes(Add);
-        _slots = slots.ToArray();
+        _slots = [.. slots];
+        return;
+
+        void Add(Slot slot, bool credit) { slot.Credit = credit; slots.Add(slot); }
     }
 
     // Matches any loaded mod's [PerSide] static field by attribute name so other mods need no compile-time reference.
@@ -164,7 +162,7 @@ internal sealed class SideState
         foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
         {
             if (asm.IsDynamic) continue;
-            string asmName = asm.GetName().Name ?? string.Empty;
+            var asmName = asm.GetName().Name ?? string.Empty;
             if (asmName.StartsWith("System", StringComparison.Ordinal)
                 || asmName.StartsWith("Microsoft", StringComparison.Ordinal)
                 || asmName.StartsWith("Unity", StringComparison.Ordinal)
@@ -216,8 +214,7 @@ internal sealed class SideState
 
     internal void Trade()
     {
-        var slots = _slots;
-        for (int i = 0; i < slots.Length; i++) slots[i].Trade();
+        foreach (var slot in _slots) slot.Trade();
     }
 
     internal void HandOver() { foreach (var slot in _slots) if (slot.Credit) slot.HandOver(); }
@@ -228,10 +225,10 @@ internal sealed class SideState
         var ours = (System.Collections.IList)logs.GetValue(Singleton<GamePlayManager>.Instance);
         Trade();
         var theirs = (System.Collections.IList)logs.GetValue(Singleton<GamePlayManager>.Instance);
-        long time = GameManager.GetFreedomModeMSec();
+        var time = GameManager.GetFreedomModeMSec();
         Trade();
         foreach (var slot in _slots) if (slot.Credit) slot.HandBack();
-        for (int track = 0; track < ours.Count && track < theirs.Count; track++)
+        for (var track = 0; track < ours.Count && track < theirs.Count; track++)
         {
             if (ReferenceEquals(ours[track], theirs[track])) continue;
             var scores = AccessTools.Field(ours[track].GetType(), "_score");

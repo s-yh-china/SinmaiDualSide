@@ -1,6 +1,4 @@
-using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -28,9 +26,9 @@ internal static class AssetWarmup
         var targets = new MethodBase[]
         {
             AccessTools.Method(typeof(MusicSelectProcess), "OnStart", Type.EmptyTypes),
-            AccessTools.Method(typeof(MusicSelectMonitor), nameof(MusicSelectMonitor.Initialize), new[] { typeof(int), typeof(bool) }),
+            AccessTools.Method(typeof(MusicSelectMonitor), nameof(MusicSelectMonitor.Initialize), [typeof(int), typeof(bool)]),
             AccessTools.Method(typeof(MusicSelectChainList), nameof(MusicSelectChainList.AdvancedInitialize)),
-            AccessTools.Method(typeof(ResultProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(ResultProcess), "OnStart", Type.EmptyTypes)
         };
         foreach (var m in targets)
             if (m != null) h.Patch(m, transpiler: trans);
@@ -46,7 +44,7 @@ internal static class AssetWarmup
     public static T Load<T>(string path) where T : Object
     {
         if (string.IsNullOrEmpty(path)) return null;
-        string key = typeof(T).FullName + "|" + path;
+        var key = typeof(T).FullName + "|" + path;
         if (SingleCache.TryGetValue(key, out var cached))
         {
             if (cached != null) return (T)cached;
@@ -63,12 +61,12 @@ internal static class AssetWarmup
 
     public static T[] LoadAll<T>(string path) where T : Object
     {
-        if (string.IsNullOrEmpty(path)) return Array.Empty<T>();
-        string key = typeof(T).FullName + "|" + path;
+        if (string.IsNullOrEmpty(path)) return [];
+        var key = typeof(T).FullName + "|" + path;
         if (AllCache.TryGetValue(key, out var cached)) return (T[])cached;
-        var assets = Resources.LoadAll<T>(path) ?? Array.Empty<T>();
-        for (int i = 0; i < assets.Length; i++)
-            if (assets[i] != null) assets[i].hideFlags |= HideFlags.DontUnloadUnusedAsset;
+        var assets = Resources.LoadAll<T>(path) ?? [];
+        foreach (var asset in assets)
+            if (asset != null) asset.hideFlags |= HideFlags.DontUnloadUnusedAsset;
         AllCache[key] = assets;
         return assets;
     }
@@ -77,18 +75,18 @@ internal static class AssetWarmup
     {
         yield return null;
         string[] prefabs =
-        {
+        [
             "Process/MusicSelect/MusicSelectProcess",
             "Process/TrackStart/TrackStartProcess",
             "Process/Game/GameProcess",
             "Process/Result/ResultProcess",
             "Process/NextTrack/NextTrackProcess",
             "Process/ChangeScreen/Prefabs/ChangeScreen_01",
-            "Process/ChangeScreen/Prefabs/Sub_ChangeScreen",
-        };
+            "Process/ChangeScreen/Prefabs/Sub_ChangeScreen"
+        ];
         GameObject musicSelectPrefab = null;
-        int pinned = 0;
-        foreach (string path in prefabs)
+        var pinned = 0;
+        foreach (var path in prefabs)
         {
             while (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1)) yield return null;
             var req = Resources.LoadAsync<GameObject>(path);
@@ -105,14 +103,14 @@ internal static class AssetWarmup
             yield return null;
         }
 
-        foreach (string sheet in new[] { "Process/MusicSelect/Sprites/Option", "Process/MusicSelect/Sprites/Sort" })
+        foreach (var sheet in new[] { "Process/MusicSelect/Sprites/Option", "Process/MusicSelect/Sprites/Sort" })
         {
             while (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1)) yield return null;
             pinned += LoadAll<Sprite>(sheet).Length;
             yield return null;
         }
 
-        foreach (string rank in new[] { "D", "C", "B", "BB", "BBB", "A", "AA", "AAA", "S", "Sp", "SS", "SSp", "SSS", "SSSp" })
+        foreach (var rank in new[] { "D", "C", "B", "BB", "BBB", "A", "AA", "AAA", "S", "Sp", "SS", "SSp", "SSS", "SSSp" })
         {
             if (Load<Animator>("Process/Result/Prefabs/ClearRank/" + rank) != null) pinned++;
         }
@@ -133,10 +131,12 @@ internal static class AssetWarmup
                 var p = call.GetParameters();
                 if (p.Length == 1 && p[0].ParameterType == typeof(string))
                 {
-                    if (call.Name == nameof(Resources.Load))
-                        op.operand = loadOpen.MakeGenericMethod(call.GetGenericArguments());
-                    else if (call.Name == nameof(Resources.LoadAll))
-                        op.operand = loadAllOpen.MakeGenericMethod(call.GetGenericArguments());
+                    op.operand = call.Name switch
+                    {
+                        nameof(Resources.Load) => loadOpen.MakeGenericMethod(call.GetGenericArguments()),
+                        nameof(Resources.LoadAll) => loadAllOpen.MakeGenericMethod(call.GetGenericArguments()),
+                        _ => op.operand
+                    };
                 }
             }
             yield return op;

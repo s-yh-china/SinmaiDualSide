@@ -1,16 +1,16 @@
-using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using HarmonyLib;
 using Manager;
 using Monitor;
 using Monitor.Common;
-using SinmaiDualSide.Perf;
 using UnityEngine;
 using Type = System.Type;
 
 namespace SinmaiDualSide.Core;
 
 // Isolates shared global resources while split: CustomMaterial, submonitor appeal banners, photo webcam, and split curtain timing.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SplitGuards
 {
     private static FieldInfo _fadeCounterField, _fadeStateField;
@@ -21,8 +21,6 @@ internal static class SplitGuards
 
     internal static void Install(HarmonyLib.Harmony h)
     {
-        HarmonyMethod Hook(string name) => new(typeof(SplitGuards), name);
-
         _fadeCounterField = AccessTools.Field(typeof(FadeProcess), "_counter");
         _fadeStateField = AccessTools.Field(typeof(FadeProcess), "state");
 
@@ -44,6 +42,9 @@ internal static class SplitGuards
         var playPhoto = AccessTools.Method(typeof(GameMonitor), nameof(GameMonitor.PlayPhoto), Type.EmptyTypes);
         if (playPhoto != null)
             h.Patch(playPhoto, prefix: Hook(nameof(SkipWhileSplit)));
+        return;
+
+        HarmonyMethod Hook(string name) => new(typeof(SplitGuards), name);
     }
 
     internal static void BeginPartFade(FadeProcess fade) => _partFade = fade;

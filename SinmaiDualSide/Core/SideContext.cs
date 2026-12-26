@@ -1,9 +1,7 @@
-using System;
 using System.Collections;
-using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using HarmonyLib;
-using Net.Packet;
 using Net.Packet.Helper;
 using UnityEngine;
 using UnityEngine.Playables;
@@ -11,6 +9,7 @@ using UnityEngine.Playables;
 namespace SinmaiDualSide.Core;
 
 // Preserves per-side execution context across coroutines, network packets, UI popups, and Timeline audio tracks.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SideContext
 {
     private sealed class SideTag : MonoBehaviour
@@ -33,7 +32,7 @@ internal static class SideContext
         public bool MoveNext()
         {
             if (_side == 1 && (!DualSideRuntime.Seeded || _life != DualSideRuntime.LifeB)) return false;
-            int was = DualSideRuntime.Switch(_side);
+            var was = DualSideRuntime.Switch(_side);
             try { return _work.MoveNext(); }
             finally { DualSideRuntime.Switch(was); }
         }
@@ -42,7 +41,7 @@ internal static class SideContext
         {
             get
             {
-                object step = _work.Current;
+                var step = _work.Current;
                 return step is IEnumerator nested and not SideRoutine ? new SideRoutine(nested, _side, _life) : step;
             }
         }
@@ -54,9 +53,7 @@ internal static class SideContext
 
     internal static void Install(HarmonyLib.Harmony h)
     {
-        HarmonyMethod Hook(string name) => new(typeof(SideContext), name);
-
-        h.Patch(AccessTools.Method(typeof(MonoBehaviour), nameof(MonoBehaviour.StartCoroutine), new[] { typeof(IEnumerator) }),
+        h.Patch(AccessTools.Method(typeof(MonoBehaviour), nameof(MonoBehaviour.StartCoroutine), [typeof(IEnumerator)]),
             prefix: Hook(nameof(WrapCoroutine)));
         h.Patch(AccessTools.Method(typeof(PacketHelper), nameof(PacketHelper.StartPacket)),
             postfix: Hook(nameof(TagPacket)));
@@ -65,15 +62,18 @@ internal static class SideContext
         h.Patch(AccessTools.Method(typeof(ShopPartnerGetWindow), "Update"),
             prefix: Hook(nameof(EnterPlaced)), finalizer: Hook(nameof(RestoreSide)));
 
-        foreach (string cue in new[] { "Bgm", "Jingle", "Se", "SeLoop", "Voice" })
+        foreach (var cue in new[] { "Bgm", "Jingle", "Se", "SeLoop", "Voice" })
         {
             var type = AccessTools.TypeByName("Process.TimelineSound." + cue + "PlayableBehaviour") ?? throw new TypeLoadException(cue);
-            foreach (string step in new[] { "OnBehaviourPlay", "OnBehaviourPause", "PrepareFrame", "OnGraphStop" })
+            foreach (var step in new[] { "OnBehaviourPlay", "OnBehaviourPause", "PrepareFrame", "OnGraphStop" })
             {
                 var method = AccessTools.DeclaredMethod(type, step);
                 if (method != null) h.Patch(method, prefix: Hook(nameof(EnterTimeline)), finalizer: Hook(nameof(RestoreSide)));
             }
         }
+        return;
+
+        HarmonyMethod Hook(string name) => new(typeof(SideContext), name);
     }
 
     private static void WrapCoroutine(ref IEnumerator routine)
@@ -102,7 +102,7 @@ internal static class SideContext
         __state = DualSideRuntime.Current;
         if (!DualSideRuntime.Seeded) return;
         var director = playable.GetGraph().GetResolver() as Component;
-        int side = director != null ? DualSideRuntime.SideOf(director.transform) : -1;
+        var side = director != null ? DualSideRuntime.SideOf(director.transform) : -1;
         if (side < 0) Timelines.TryGetValue(__instance, out side);
         else Timelines[__instance] = side;
         if (__originalMethod.Name == "OnGraphStop") Timelines.Remove(__instance);

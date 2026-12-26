@@ -1,5 +1,3 @@
-using System.Collections.Generic;
-using System.Reflection.Emit;
 using HarmonyLib;
 using Manager;
 using MelonLoader;
@@ -26,7 +24,7 @@ internal static class DeferredDestroy
             typeof(TrackStartProcess),
             typeof(GameProcess),
             typeof(ResultProcess),
-            typeof(NextTrackProcess),
+            typeof(NextTrackProcess)
         })
         {
             var m = AccessTools.Method(type, "OnRelease", Type.EmptyTypes);
@@ -36,7 +34,7 @@ internal static class DeferredDestroy
 
     private static IEnumerable<CodeInstruction> ReplaceDestroy(IEnumerable<CodeInstruction> code)
     {
-        var destroyObj = AccessTools.Method(typeof(Object), nameof(Object.Destroy), new[] { typeof(Object) });
+        var destroyObj = AccessTools.Method(typeof(Object), nameof(Object.Destroy), [typeof(Object)]);
         var retire = AccessTools.Method(typeof(DeferredDestroy), nameof(Retire));
         foreach (var op in code)
         {

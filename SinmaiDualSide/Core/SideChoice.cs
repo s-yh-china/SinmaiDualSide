@@ -1,6 +1,4 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using DB;
 using HarmonyLib;
@@ -18,11 +16,12 @@ using Page = Process.MusicSelectProcess.SubSequence;
 namespace SinmaiDualSide.Core;
 
 // Bottom split/rejoin plate (E5/D5) on genre and song select pages, plus the FREEDOM remaining-time pill.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SideChoice
 {
     private enum Offer { None, Apart, Together, Wait, Uneven }
 
-    private static readonly Area[] Touch = { Area.E5, Area.D5 };
+    private static readonly Area[] Touch = [Area.E5, Area.D5];
 
     private static readonly AccessTools.FieldRef<ProcessManager, LinkedList<ProcessManager.ProcessControle>> Running =
         AccessTools.FieldRefAccess<ProcessManager, LinkedList<ProcessManager.ProcessControle>>("_processList");
@@ -60,7 +59,7 @@ internal static class SideChoice
             Plates[1]?.Hide();
             return;
         }
-        bool titleA = AtTitle(boxA, out bool busyA), titleB = AtTitle(boxB, out bool busyB);
+        bool titleA = AtTitle(boxA, out var busyA), titleB = AtTitle(boxB, out var busyB);
         if (titleA || titleB) _sameCredit = false;
         if (titleA && titleB && !busyA && !busyB) { DualSideRuntime.Unite(); return; }
         Parted(boxA, boxB);
@@ -69,11 +68,11 @@ internal static class SideChoice
     private static void Together(ProcessDataContainer box)
     {
         var select = Select(box);
-        bool offer = select != null && select.IsEntry(0) && select.IsEntry(1) && Choosing(select, 0) && Choosing(select, 1)
+        var offer = select != null && select.IsEntry(0) && select.IsEntry(1) && Choosing(select, 0) && Choosing(select, 1)
             && !GameManager.IsCourseMode && !GameManager.IsEventMode && !GameManager.IsTutorial && !select.IsConnectionFolder();
-        for (int player = 0; player < 2; player++) Show(player, select, offer ? Offer.Apart : Offer.None);
+        for (var player = 0; player < 2; player++) Show(player, select, offer ? Offer.Apart : Offer.None);
         if (!offer || !(Touched(0) || Touched(1))) return;
-        for (int player = 0; player < 2; player++) SoundManager.PlaySE(Cue.SE_SYS_FIX, player);
+        for (var player = 0; player < 2; player++) SoundManager.PlaySE(Cue.SE_SYS_FIX, player);
         Behind(Leave(select, box, true), curtain =>
         {
             _sameCredit = true;
@@ -84,17 +83,18 @@ internal static class SideChoice
     private static void Parted(ProcessDataContainer boxA, ProcessDataContainer boxB)
     {
         var select = new[] { Select(boxA), Select(boxB) };
-        bool both = _sameCredit && select[0] != null && Choosing(select[0], 0) && select[1] != null && Choosing(select[1], 1);
-        bool even = both && Tracks(0) == Tracks(1);
-        for (int player = 0; player < 2; player++)
+        var both = _sameCredit && select[0] != null && Choosing(select[0], 0) && select[1] != null && Choosing(select[1], 1);
+        var even = both && Tracks(0) == Tracks(1);
+        for (var player = 0; player < 2; player++)
         {
-            bool here = _sameCredit && select[player] != null && Choosing(select[player], player);
+            var seat = player;
+            var here = _sameCredit && select[seat] != null && Choosing(select[seat], seat);
             var offer = !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
-            As(player, () => Show(player, select[player], offer));
-            if (!here || _curtain != null || !Touched(player)) continue;
-            SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, player);
+            As(seat, () => Show(seat, select[seat], offer));
+            if (!here || _curtain != null || !Touched(seat)) continue;
+            SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, seat);
             if (!even) continue;
-            SoundManager.PlaySE(Cue.SE_SYS_FIX, 1 - player);
+            SoundManager.PlaySE(Cue.SE_SYS_FIX, 1 - seat);
             As(1, () => Leave(select[1], boxB, false));
             As(0, () => Behind(Leave(select[0], boxA, true), _ => { if (_sameCredit) DualSideRuntime.Rejoin(); _sameCredit = false; }));
             return;
@@ -103,7 +103,7 @@ internal static class SideChoice
 
     private static void As(int side, Action what)
     {
-        int was = DualSideRuntime.Switch(side);
+        var was = DualSideRuntime.Switch(side);
         try { what(); }
         finally { DualSideRuntime.Switch(was); }
     }
@@ -131,18 +131,25 @@ internal static class SideChoice
     private static bool Choosing(MusicSelectProcess select, int player)
     {
         var page = ((Page[])Pages.GetValue(select))[player];
-        return (page == Page.Music || page == Page.Genre) && !select.IsInputLocking(player);
+        return page is Page.Music or Page.Genre && !select.IsInputLocking(player);
     }
 
     private static bool AtTitle(ProcessDataContainer box, out bool busy)
     {
-        bool title = Running(box.processManager).Count == 0;
+        var title = Running(box.processManager).Count == 0;
         busy = false;
         foreach (var step in Running(box.processManager))
         {
             if (step.State == ProcessManager.ProcessState.Released) continue;
-            if (step.Process is FadeProcess) busy = true;
-            else if (step.Process is AdvertiseProcess || step.Process is AdvDemoProcess || step.Process is AdvertiseCommercialProcess) title = true;
+            switch (step.Process)
+            {
+                case FadeProcess:
+                    busy = true;
+                    break;
+                case AdvertiseProcess or AdvDemoProcess or AdvertiseCommercialProcess:
+                    title = true;
+                    break;
+            }
         }
         return title;
     }
@@ -164,7 +171,7 @@ internal static class SideChoice
         SoundManager.StopBGM(2);
         Stage.SetValue(select, Enum.Parse(Stage.FieldType, "Release"));
         var curtain = goesOn ? new FadeProcess(box, select, new MusicSelectProcess(box)) : new FadeProcess(box, select);
-        box.processManager.AddProcess(curtain, 50);
+        box.processManager.AddProcess(curtain);
         return curtain;
     }
 
@@ -178,8 +185,8 @@ internal static class SideChoice
         GameManager.ExtraFlag = (int)Extra.GetValue(select);
         GameManager.SelectScoreType = (int)select.ScoreType;
         var song = select.GetCombineMusic(0);
-        int id = song?.musicSelectData == null ? 0 : song.GetID(select.ScoreType);
-        for (int player = 0; player < 2; player++)
+        var id = song?.musicSelectData == null ? 0 : song.GetID(select.ScoreType);
+        for (var player = 0; player < 2; player++)
         {
             var user = Singleton<UserDataManager>.Instance.GetUserData(player);
             if (!user.IsEntry) continue;
@@ -199,10 +206,10 @@ internal static class SideChoice
 
     private static void Show(int player, MusicSelectProcess select, Offer offer)
     {
-        var monitor = select != null ? select.MonitorArray[player] : null;
+        var monitor = select?.MonitorArray[player];
         var plate = Plates[player];
         if (monitor == null) { plate?.Hide(); return; }
-        bool freedom = GameManager.IsFreedomMode && GameManager.IsFreedomCountDown && GameManager.GetFreedomModeMSec() > 0;
+        var freedom = GameManager.IsFreedomMode && GameManager.IsFreedomCountDown && GameManager.GetFreedomModeMSec() > 0;
         if (plate == null || plate.Monitor != monitor)
         {
             if (offer == Offer.None && !freedom) return;
@@ -217,7 +224,12 @@ internal static class SideChoice
         using var from = typeof(SideChoice).Assembly.GetManifestResourceStream("side-" + offer.ToString().ToLowerInvariant() + ".png")
             ?? throw new FileNotFoundException(offer.ToString());
         var bytes = new byte[from.Length];
-        from.Read(bytes, 0, bytes.Length);
+        for (var offset = 0; offset < bytes.Length;)
+        {
+            var read = from.Read(bytes, offset, bytes.Length - offset);
+            if (read <= 0) break;
+            offset += read;
+        }
         var image = new Texture2D(2, 2, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave };
         image.LoadImage(bytes);
         image.filterMode = FilterMode.Point;
@@ -231,7 +243,7 @@ internal static class SideChoice
     private static Font ClockFont()
     {
         if (_clockFont != null) return _clockFont;
-        _clockFont = Font.CreateDynamicFontFromOSFont(new[] { "Arial", "Segoe UI", "Bahnschrift" }, 42);
+        _clockFont = Font.CreateDynamicFontFromOSFont(["Arial", "Segoe UI", "Bahnschrift"], 42);
         _clockFont.hideFlags = HideFlags.HideAndDontSave;
         return _clockFont;
     }
@@ -296,10 +308,10 @@ internal static class SideChoice
 
         internal void Show(Offer offer)
         {
-            bool runs = GameManager.IsFreedomMode && GameManager.IsFreedomCountDown;
-            long left = runs ? GameManager.GetFreedomModeMSec() : 0;
-            bool showClock = left > 0;
-            bool showPlate = offer != Offer.None;
+            var runs = GameManager.IsFreedomMode && GameManager.IsFreedomCountDown;
+            var left = runs ? GameManager.GetFreedomModeMSec() : 0;
+            var showClock = left > 0;
+            var showPlate = offer != Offer.None;
             if (!showPlate && !showClock) { _offer = Offer.None; Hide(); return; }
 
             _root.SetActive(true);
@@ -313,7 +325,7 @@ internal static class SideChoice
                     _face.sprite = Face(offer);
                     _face.SetNativeSize();
                 }
-                float grown = Mathf.Clamp01((Time.unscaledTime - _since) / 0.18f);
+                var grown = Mathf.Clamp01((Time.unscaledTime - _since) / 0.18f);
                 _face.transform.localScale = Vector3.one * (0.7f + 0.3f * Mathf.Sin(grown * Mathf.PI * 0.62f) / Mathf.Sin(Mathf.PI * 0.62f));
             }
             else
@@ -323,8 +335,8 @@ internal static class SideChoice
 
             _clock.SetActive(showClock);
             if (!showClock) return;
-            double totalSec = left * 0.001;
-            int second = (int)totalSec;
+            var totalSec = left * 0.001;
+            var second = (int)totalSec;
             if (second == _second) return;
             _second = second;
             _time.text = $"{second / 60}:{second % 60:00}";

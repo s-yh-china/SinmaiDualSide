@@ -1,5 +1,4 @@
-using System;
-using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection.Emit;
 using AMDaemon;
 using HarmonyLib;
@@ -8,6 +7,7 @@ using Manager;
 namespace SinmaiDualSide.Core;
 
 // Arbitrates Aime reader ownership when AMDaemon exposes only a single unit, or maps Side B to reader 1 when two exist.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SideReader
 {
     private static int _owner = -1;
@@ -29,11 +29,11 @@ internal static class SideReader
     private static bool BeforeEnableRead(bool flag, ref bool ____enableFlag)
     {
         if (!IsSharedSingleReader) return true;
-        int side = DualSideRuntime.Current;
+        var side = DualSideRuntime.Current;
         if (flag)
         {
-            bool otherAtEntry = SidePhaseTracker.PhaseOf(1 - side) == SidePhase.Entry;
-            if (_owner < 0 || _owner == side || (!otherAtEntry && SidePhaseTracker.PhaseOf(side) == SidePhase.Entry))
+            var otherAtEntry = SidePhaseTracker.PhaseOf(1 - side) == SidePhase.Entry;
+            if (_owner < 0 || _owner == side || !otherAtEntry && SidePhaseTracker.PhaseOf(side) == SidePhase.Entry)
             {
                 _owner = side;
                 return true;
@@ -53,7 +53,7 @@ internal static class SideReader
     private static bool BeforeExecute(bool ____enableFlag)
     {
         if (!IsSharedSingleReader) return true;
-        int side = DualSideRuntime.Current;
+        var side = DualSideRuntime.Current;
         if (_owner == side) return true;
         if (_owner < 0 && ____enableFlag)
         {
@@ -68,8 +68,8 @@ internal static class SideReader
     private static IEnumerable<CodeInstruction> OwnReader(IEnumerable<CodeInstruction> code)
     {
         var units = AccessTools.PropertyGetter(typeof(Aime), nameof(Aime.Units));
-        bool next = false;
-        int found = 0;
+        var next = false;
+        var found = 0;
         foreach (var op in code)
         {
             if (next)

@@ -1,5 +1,4 @@
-using System;
-using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using HarmonyLib;
 using IO;
@@ -10,6 +9,7 @@ using Type = System.Type;
 namespace SinmaiDualSide.Core;
 
 // Masks the inactive player's input rows and blocks foreign LED/lamp writes during each side's turn.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SideInput
 {
     private sealed class Rows
@@ -27,64 +27,65 @@ internal static class SideInput
             _kept = new byte[_row * _frames];
             _idle = new byte[_row * _frames];
             if (idle != 0)
-                for (int at = 0; at < _idle.Length; at += 8) Buffer.BlockCopy(BitConverter.GetBytes(idle), 0, _idle, at, 8);
+                for (var at = 0; at < _idle.Length; at += 8) Buffer.BlockCopy(BitConverter.GetBytes(idle), 0, _idle, at, 8);
         }
 
-        internal void Hide(int player)
+        internal void Mask(int player)
         {
-            for (int f = 0; f < _frames; f++)
+            for (var f = 0; f < _frames; f++)
             {
-                int at = (f * 2 + player) * _row;
+                var at = (f * 2 + player) * _row;
                 Buffer.BlockCopy(_table, at, _kept, f * _row, _row);
                 Buffer.BlockCopy(_idle, f * _row, _table, at, _row);
             }
         }
 
-        internal void Show(int player)
+        internal void Unmask(int player)
         {
-            for (int f = 0; f < _frames; f++) Buffer.BlockCopy(_kept, f * _row, _table, (f * 2 + player) * _row, _row);
+            for (var f = 0; f < _frames; f++) Buffer.BlockCopy(_kept, f * _row, _table, (f * 2 + player) * _row, _row);
         }
     }
 
     private const long NoRepeat = 4294967295L;
     private static Rows[] _rows;
     private static List<int>[][] _lists;
-    private static readonly List<int> None = new();
+    private static readonly List<int> None = [];
     private static List<int>[] _keptLists;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
-        T Table<T>(string name) where T : class =>
-            AccessTools.Field(typeof(InputManager), name)?.GetValue(null) as T ?? throw new MissingFieldException("InputManager", name);
-
         var rows = new List<Rows>();
-        foreach (string name in new[]
+        foreach (var name in new[]
         {
             "PlayerButtonPush", "PlayerButtonDown", "GameButtonPush", "GameButtonDown", "GamePanelPush", "GamePanelDown",
-            "PlayerButtonPushTime", "PlayerTouchPanelPushTime", "AnyButtonDown", "AnyButtonPush", "AnyTouchPanelDown", "AnyTouchPanelPush",
+            "PlayerButtonPushTime", "PlayerTouchPanelPushTime", "AnyButtonDown", "AnyButtonPush", "AnyTouchPanelDown", "AnyTouchPanelPush"
         })
             rows.Add(new Rows(Table<Array>(name)));
-        foreach (string name in new[] { "PlayerButtonRepeatTime", "PlayerTouchPanelRepeatTime" })
+        foreach (var name in new[] { "PlayerButtonRepeatTime", "PlayerTouchPanelRepeatTime" })
             rows.Add(new Rows(Table<Array>(name), NoRepeat));
-        _lists = new[] { Table<List<int>[]>("DownButtonList"), Table<List<int>[]>("PushButtonList") };
+        _lists = [Table<List<int>[]>("DownButtonList"), Table<List<int>[]>("PushButtonList")];
         _keptLists = new List<int>[_lists.Length];
 
         var log = AccessTools.TypeByName("IO.TouchPanel.GameInputLog") ?? throw new TypeLoadException("GameInputLog");
-        foreach (string name in new[] { "StateOn", "TriggerOn" })
+        foreach (var name in new[] { "StateOn", "TriggerOn" })
             h.Patch(Need(log, name), prefix: new HarmonyMethod(typeof(SideInput), nameof(OwnPanel)));
         var slide = AccessTools.TypeByName("IO.TouchPanelSlideAssist") ?? throw new TypeLoadException("TouchPanelSlideAssist");
-        foreach (string name in new[] { "IsMoveLr", "IsMoveRl" })
+        foreach (var name in new[] { "IsMoveLr", "IsMoveRl" })
             h.Patch(Need(slide, name), prefix: new HarmonyMethod(typeof(SideInput), nameof(OwnSlide)));
 
-        foreach (string name in new[]
+        foreach (var name in new[]
         {
             "SetColor", "SetColorFet", "SetColorMultiFet", "SetColorFetAutoFade", "SetColorMulti", "SetColorMultiFade",
-            "SetColorMultiAutoFade", "SetColorSwitch", "ButtonLedReset", "SetColorButton", "SetColorButtonPressed", "SetColorUpdate", "SetLedAllOff",
+            "SetColorMultiAutoFade", "SetColorSwitch", "ButtonLedReset", "SetColorButton", "SetColorButtonPressed", "SetColorUpdate", "SetLedAllOff"
         })
             h.Patch(Need(typeof(Bd15070_4IF), name), prefix: new HarmonyMethod(typeof(SideInput), nameof(OwnBoard)));
-        foreach (string name in new[] { "SetPwmOutput", "SetPwmAutoFade" })
+        foreach (var name in new[] { "SetPwmOutput", "SetPwmAutoFade" })
             h.Patch(Need(typeof(Jvs), name), prefix: new HarmonyMethod(typeof(SideInput), nameof(OwnLamp)));
-        _rows = rows.ToArray();
+        _rows = [.. rows];
+        return;
+
+        T Table<T>(string name) where T : class =>
+            AccessTools.Field(typeof(InputManager), name)?.GetValue(null) as T ?? throw new MissingFieldException("InputManager", name);
     }
 
     private static MethodInfo Need(Type type, string name) =>
@@ -98,14 +99,14 @@ internal static class SideInput
 
     private static void Hide(int player)
     {
-        foreach (var rows in _rows) rows.Hide(player);
-        for (int i = 0; i < _lists.Length; i++) { _keptLists[i] = _lists[i][player]; _lists[i][player] = None; }
+        foreach (var rows in _rows) rows.Mask(player);
+        for (var i = 0; i < _lists.Length; i++) { _keptLists[i] = _lists[i][player]; _lists[i][player] = None; }
     }
 
     private static void Show(int player)
     {
-        foreach (var rows in _rows) rows.Show(player);
-        for (int i = 0; i < _lists.Length; i++) _lists[i][player] = _keptLists[i];
+        foreach (var rows in _rows) rows.Unmask(player);
+        for (var i = 0; i < _lists.Length; i++) _lists[i][player] = _keptLists[i];
     }
 
     private static bool Foreign(int player) => DualSideRuntime.Current >= 0 && player != DualSideRuntime.Current;

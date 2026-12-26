@@ -1,5 +1,4 @@
-using System;
-using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using HarmonyLib;
 using Process;
@@ -21,9 +20,10 @@ internal enum SidePhase
     Game,
     Result,
     Logout,
-    Other,
+    Other
 }
 
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SidePhaseTracker
 {
     private static readonly Dictionary<Type, SidePhase> Tracked = new()
@@ -50,10 +50,10 @@ internal static class SidePhaseTracker
         [typeof(GameProcess)] = SidePhase.Game,
         [typeof(ResultProcess)] = SidePhase.Result,
         [typeof(UserDataULProcess)] = SidePhase.Logout,
-        [typeof(CollectionProcess)] = SidePhase.Other,
+        [typeof(CollectionProcess)] = SidePhase.Other
     };
 
-    private static readonly SidePhase[] CurrentPhase = { SidePhase.Boot, SidePhase.Other };
+    private static readonly SidePhase[] CurrentPhase = [SidePhase.Boot, SidePhase.Other];
     private static readonly object[] CurrentOwner = new object[2];
 
     internal static SidePhase PhaseOf(int side) => side is 0 or 1 ? CurrentPhase[side] : SidePhase.Other;
@@ -69,7 +69,6 @@ internal static class SidePhaseTracker
     {
         var starts = new HashSet<MethodInfo>();
         var exits = new HashSet<MethodInfo>();
-        HarmonyMethod Hook(string name) => new(typeof(SidePhaseTracker), name);
 
         foreach (var type in Tracked.Keys)
         {
@@ -79,6 +78,9 @@ internal static class SidePhaseTracker
             if (starts.Add(enter)) h.Patch(enter, postfix: Hook(nameof(OnProcessStart)));
             if (exits.Add(exit)) h.Patch(exit, finalizer: Hook(nameof(OnProcessRelease)));
         }
+        return;
+
+        HarmonyMethod Hook(string name) => new(typeof(SidePhaseTracker), name);
     }
 
     private static int ActiveSide => DualSideRuntime.Current == 1 ? 1 : 0;
@@ -86,7 +88,7 @@ internal static class SidePhaseTracker
     private static void OnProcessStart(object __instance)
     {
         if (__instance == null || !Tracked.TryGetValue(__instance.GetType(), out var phase)) return;
-        int side = ActiveSide;
+        var side = ActiveSide;
         CurrentPhase[side] = phase;
         CurrentOwner[side] = __instance;
         if (phase == SidePhase.Game) MusicClock.Begin();
@@ -96,7 +98,7 @@ internal static class SidePhaseTracker
     private static void OnProcessRelease(object __instance)
     {
         if (__instance == null || !Tracked.TryGetValue(__instance.GetType(), out var phase)) return;
-        int side = ActiveSide;
+        var side = ActiveSide;
         if (phase == SidePhase.Game) MusicClock.End();
         if (ReferenceEquals(CurrentOwner[side], __instance))
         {

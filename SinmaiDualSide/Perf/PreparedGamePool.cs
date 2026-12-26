@@ -1,6 +1,5 @@
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -18,6 +17,7 @@ using Type = System.Type;
 namespace SinmaiDualSide.Perf;
 
 // Pre-instantiates monitor prefabs, note/launcher pools, and player particles on calm frames to keep GameProcess.OnStart flat.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class PreparedGamePool
 {
     private const double PoolFrameBudgetMs = 3.5;
@@ -35,7 +35,7 @@ internal static class PreparedGamePool
     }
 
     private static readonly Dictionary<int, Entry> Entries = new();
-    private static readonly List<Entry> Order = new();
+    private static readonly List<Entry> Order = [];
     private static GameObject _staging, _canvasStaging;
     private static int _cursor, _poolHits, _poolMisses, _monHits, _monMisses;
     private static bool _gameNotesRegistered, _spritesPreloaded;
@@ -54,12 +54,12 @@ internal static class PreparedGamePool
             transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchNotePool)));
         h.Patch(AccessTools.Method(typeof(GameCtrl), nameof(GameCtrl.CreateNoteLuncher)),
             transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchNoteLauncher)));
-        h.Patch(AccessTools.Method(typeof(GameMonitor), nameof(GameMonitor.Initialize), new[] { typeof(int), typeof(bool) }),
-            transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchGameMonitorInit)));
-        h.Patch(AccessTools.Method(typeof(TouchEffect), nameof(TouchEffect.SetUpParticle), new[] { typeof(int) }),
+        h.Patch(AccessTools.Method(typeof(GameMonitor), nameof(GameMonitor.Initialize), [typeof(int), typeof(bool)]),
+            transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchInstantiateActive)));
+        h.Patch(AccessTools.Method(typeof(TouchEffect), nameof(TouchEffect.SetUpParticle), [typeof(int)]),
             prefix: new HarmonyMethod(typeof(PreparedGamePool), nameof(FastSetUpParticle)),
-            transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchGameMonitorInit)));
-        h.Patch(AccessTools.Method(typeof(ProcessBase), "CreateInstanceAndSetParent", new[] { typeof(GameObject), typeof(Transform) }),
+            transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchInstantiateActive)));
+        h.Patch(AccessTools.Method(typeof(ProcessBase), "CreateInstanceAndSetParent", [typeof(GameObject), typeof(Transform)]),
             prefix: new HarmonyMethod(typeof(PreparedGamePool), nameof(BeforeCreateMonitor)));
 
         var preloaderAwake = AccessTools.Method(typeof(GameSpritePreLoader), "Awake", Type.EmptyTypes);
@@ -73,17 +73,9 @@ internal static class PreparedGamePool
             var m = AccessTools.Method(t, "PreLoad", Type.EmptyTypes);
             if (m != null) h.Patch(m, prefix: skipPreload);
         }
-
-        var skipInactive = new HarmonyMethod(typeof(PreparedGamePool), nameof(SkipInactiveResultMonitor));
-        foreach (string name in new[] { "InitRivalScore", "SetRivalScore" })
-        {
-            var m = AccessTools.Method(typeof(ResultMonitor), name);
-            if (m != null) h.Patch(m, prefix: skipInactive);
-        }
     }
 
     private static bool SkipRedundantPreLoad() => !(DualSideRuntime.Seeded && _spritesPreloaded);
-    private static bool SkipInactiveResultMonitor(ResultMonitor __instance) => !DualSideRuntime.Seeded || __instance.IsActive();
 
     private static bool FastSetUpParticle(TouchEffect __instance, int monitorIndex)
     {
@@ -105,7 +97,7 @@ internal static class PreparedGamePool
         roots[4] = TakeInactive(GameParticleContainer.TapExEffect[tap], parent);
         roots[5] = TakeInactive(GameParticleContainer.BreakEffect[tap], parent);
         roots[6] = TakeInactive(GameParticleContainer.CenterEffect, parent);
-        for (int i = 0; i < 7; i++)
+        for (var i = 0; i < 7; i++)
             ctrls.SetValue(roots[i] != null ? roots[i].GetComponent(ctrlType) : null, i);
         __instance.gameObject.SetActive(false);
         return false;
@@ -122,7 +114,7 @@ internal static class PreparedGamePool
     {
         if (_spritesPreloaded) return;
         _spritesPreloaded = true;
-        foreach (string dir in new[] { "Process/Game/Sprites", "Textures/hy", "Textures/me" })
+        foreach (var dir in new[] { "Process/Game/Sprites", "Textures/hy", "Textures/me" })
             foreach (var tex in Resources.LoadAll<Texture2D>(dir))
                 if (tex != null) tex.hideFlags |= HideFlags.DontUnloadUnusedAsset;
     }
@@ -130,10 +122,10 @@ internal static class PreparedGamePool
     internal static void WarmPlayerParticles()
     {
         if (GameParticleContainer.TouchEffect == null) GameParticleContainer.Initialize();
-        for (int p = 0; p < 2; p++)
+        for (var p = 0; p < 2; p++)
         {
             var u = Singleton<UserDataManager>.Instance.GetUserData(p);
-            if (u == null || !u.IsEntry) continue;
+            if (u is not { IsEntry: true }) continue;
             int tap = (int)u.Option.TapDesign, hold = (int)u.Option.HoldDesign;
             if (GameParticleContainer.TapEffect != null && tap >= 0 && tap < GameParticleContainer.TapEffect.Length) Register(GameParticleContainer.TapEffect[tap], 126);
             if (GameParticleContainer.TapExEffect != null && tap >= 0 && tap < GameParticleContainer.TapExEffect.Length) Register(GameParticleContainer.TapExEffect[tap], 126);
@@ -147,17 +139,19 @@ internal static class PreparedGamePool
     {
         if (_staging == null)
         {
-            _staging = new GameObject("SinmaiDualSide.GamePoolStaging");
-            _staging.transform.position = new Vector3(100000f, 100000f, 0f);
-            _staging.transform.localScale = Vector3.zero;
+            _staging = new GameObject("SinmaiDualSide.GamePoolStaging")
+            {
+                transform = { position = new Vector3(100000f, 100000f, 0f), localScale = Vector3.zero }
+            };
             Object.DontDestroyOnLoad(_staging);
         }
         if (_canvasStaging == null)
         {
-            _canvasStaging = new GameObject("SinmaiDualSide.MonitorStaging", typeof(Canvas));
+            _canvasStaging = new GameObject("SinmaiDualSide.MonitorStaging", typeof(Canvas))
+            {
+                transform = { position = new Vector3(100000f, 100000f, 0f), localScale = Vector3.zero }
+            };
             _canvasStaging.GetComponent<Canvas>().enabled = false;
-            _canvasStaging.transform.position = new Vector3(100000f, 100000f, 0f);
-            _canvasStaging.transform.localScale = Vector3.zero;
             Object.DontDestroyOnLoad(_canvasStaging);
         }
     }
@@ -165,7 +159,7 @@ internal static class PreparedGamePool
     private static void Register(Object prefab, int targetCount, bool isMonitor = false)
     {
         if (prefab == null || targetCount <= 0) return;
-        int id = prefab.GetInstanceID();
+        var id = prefab.GetInstanceID();
         if (Entries.TryGetValue(id, out var existing))
         {
             if (targetCount > existing.TargetCount) existing.TargetCount = targetCount;
@@ -239,12 +233,12 @@ internal static class PreparedGamePool
 
     internal static void StepWarmup(bool inSong = false)
     {
-        float maxDelta = inSong ? 0.0145f : 0.018f;
+        var maxDelta = inSong ? 0.0145f : 0.018f;
         if (Order.Count == 0 || _staging == null || Time.unscaledDeltaTime > maxDelta) return;
 
-        double budgetMs = inSong ? InSongFrameBudgetMs : PoolFrameBudgetMs;
-        int maxItems = inSong ? MaxInSongItemsPerFrame : MaxPoolItemsPerFrame;
-        long start = Stopwatch.GetTimestamp();
+        var budgetMs = inSong ? InSongFrameBudgetMs : PoolFrameBudgetMs;
+        var maxItems = inSong ? MaxInSongItemsPerFrame : MaxPoolItemsPerFrame;
+        var start = Stopwatch.GetTimestamp();
         int made = 0, checkedCount = 0;
         while (checkedCount < Order.Count && made < maxItems)
         {
@@ -256,7 +250,7 @@ internal static class PreparedGamePool
 
             try
             {
-                Transform host = entry.IsMonitor ? _canvasStaging.transform : _staging.transform;
+                var host = entry.IsMonitor ? _canvasStaging.transform : _staging.transform;
                 var inst = Object.Instantiate(entry.Prefab, host);
                 var go = GetGameObject(inst);
                 if (go != null) go.SetActive(false);
@@ -274,7 +268,7 @@ internal static class PreparedGamePool
         }
     }
 
-    private static GameObject GetGameObject(Object obj) => obj is GameObject go ? go : (obj as Component)?.gameObject;
+    private static GameObject GetGameObject(Object obj) => obj as GameObject ?? (obj as Component)?.gameObject;
     private static Transform GetTransform(Object obj) => obj is GameObject go ? go.transform : (obj as Component)?.transform;
 
     private static bool BeforeCreateMonitor(ProcessBase __instance, GameObject prefs, Transform parent, ref GameObject __result)
@@ -283,7 +277,7 @@ internal static class PreparedGamePool
         if (prefs == null || parent == null || _canvasStaging == null) return true;
         if (!Entries.TryGetValue(prefs.GetInstanceID(), out var entry) || !entry.IsMonitor || entry.Ready.Count == 0)
         {
-            if (entry != null && entry.IsMonitor) _monMisses++;
+            if (entry is { IsMonitor: true }) _monMisses++;
             return true;
         }
 
@@ -314,7 +308,7 @@ internal static class PreparedGamePool
         ReplaceInstantiate(original, AccessTools.Method(typeof(PreparedGamePool), nameof(TakeInactive)));
     private static IEnumerable<CodeInstruction> PatchNoteLauncher(IEnumerable<CodeInstruction> original) =>
         ReplaceInstantiate(original, AccessTools.Method(typeof(PreparedGamePool), nameof(TakeLauncher)));
-    private static IEnumerable<CodeInstruction> PatchGameMonitorInit(IEnumerable<CodeInstruction> original) =>
+    private static IEnumerable<CodeInstruction> PatchInstantiateActive(IEnumerable<CodeInstruction> original) =>
         ReplaceInstantiate(original, AccessTools.Method(typeof(PreparedGamePool), nameof(TakeActive)));
 
     private static IEnumerable<CodeInstruction> ReplaceInstantiate(IEnumerable<CodeInstruction> original, MethodInfo replacementOpenGeneric)
@@ -343,7 +337,7 @@ internal static class PreparedGamePool
 
     public static T TakeLauncher<T>(T original, Transform parent) where T : Object
     {
-        bool keepInactive = typeof(T) == typeof(JudgeGrade) || typeof(T) == typeof(JudgeTouchGrade);
+        var keepInactive = typeof(T) == typeof(JudgeGrade) || typeof(T) == typeof(JudgeTouchGrade);
         return TakeCore(original, parent, activate: !keepInactive);
     }
 

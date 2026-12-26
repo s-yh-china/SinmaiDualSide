@@ -1,6 +1,5 @@
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
 using AMDaemon;
@@ -22,6 +21,7 @@ using Type = System.Type;
 namespace SinmaiDualSide.Core;
 
 // Orchestrates dual ProcessManagers on the same frame when split, swapping per-side state between turns.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class DualSideRuntime
 {
     private const int MaxRestarts = 3;
@@ -43,10 +43,6 @@ internal static class DualSideRuntime
 
     internal static void Install(HarmonyLib.Harmony h)
     {
-        HarmonyMethod Hook(string name) => new(typeof(DualSideRuntime), name);
-        MethodInfo Of(Type type, string name, Type[] args = null) =>
-            AccessTools.Method(type, name, args) ?? throw new MissingMethodException(type.Name, name);
-
         SidePhaseTracker.Install(h);
         StallProbe.Install(h);
         GameDiagnostics.Install(h);
@@ -73,7 +69,7 @@ internal static class DualSideRuntime
         h.Patch(Of(typeof(ProcessManager), nameof(ProcessManager.OnGotoErrorMode)), prefix: Hook(nameof(FoldWith)));
         h.Patch(Of(typeof(GameMain), nameof(GameMain.OnApplicationQuit)), prefix: Hook(nameof(OnQuit)));
 
-        foreach (string step in new[] { nameof(ProcessManager.Update), nameof(ProcessManager.LateUpdate) })
+        foreach (var step in new[] { nameof(ProcessManager.Update), nameof(ProcessManager.LateUpdate) })
             h.Patch(Of(typeof(ProcessManager), step), prefix: Hook(nameof(TurnBegins)),
                 finalizer: Hook(step == nameof(ProcessManager.Update) ? nameof(UpdateEnds) : nameof(LateUpdateEnds)));
 
@@ -83,6 +79,11 @@ internal static class DualSideRuntime
 
         Enabled = true;
         MelonLogger.Msg("[DualSide] Ready");
+        return;
+
+        HarmonyMethod Hook(string name) => new(typeof(DualSideRuntime), name);
+        MethodInfo Of(Type type, string name, Type[] args = null) =>
+            AccessTools.Method(type, name, args) ?? throw new MissingMethodException(type.Name, name);
     }
 
     internal static bool InSong(int side) => SidePhaseTracker.PhaseOf(side) == SidePhase.Game && MemoryPolicy.IsGcDisabled(side);
@@ -100,7 +101,7 @@ internal static class DualSideRuntime
 
     internal static int Switch(int to)
     {
-        int from = Current;
+        var from = Current;
         if (from == to || !Seeded) return from;
         if (from == 1 || to == 1) _state.Trade();
         SideInput.Switch(from, to);
@@ -120,15 +121,15 @@ internal static class DualSideRuntime
     {
         foreach (var op in code)
         {
-            if (op.opcode == OpCodes.Ldc_R4 && (float)op.operand == 2160f) op.operand = 0f;
+            if (op.opcode == OpCodes.Ldc_R4 && op.operand is 2160f) op.operand = 0f;
             yield return op;
         }
     }
 
     private static void TurnBegins(ProcessManager __instance, MethodBase __originalMethod, out int __state)
     {
-        bool b = ReferenceEquals(__instance, _flowB);
-        bool isUpdate = __originalMethod.Name == nameof(ProcessManager.Update);
+        var b = ReferenceEquals(__instance, _flowB);
+        var isUpdate = __originalMethod.Name == nameof(ProcessManager.Update);
         if (!b && isUpdate)
         {
             _frameStartTicks = Stopwatch.GetTimestamp();
@@ -152,7 +153,7 @@ internal static class DualSideRuntime
     {
         Switch(__state);
         if (_boxA == null || ReferenceEquals(__instance, _flowB)) return;
-        bool ranBFirst = _ranBFirst;
+        var ranBFirst = _ranBFirst;
         _ranBFirst = false;
         if (Seeded)
         {
@@ -211,12 +212,12 @@ internal static class DualSideRuntime
 
     internal static void Part(FadeProcess fade, Transform curtain)
     {
-        bool moved = false;
+        var moved = false;
         try
         {
             _hiddenA = Hidden(_right, "A");
             _hiddenB = Hidden(_left, "B");
-            for (int i = _right.childCount - 1; i >= 0; i--)
+            for (var i = _right.childCount - 1; i >= 0; i--)
                 if (_right.GetChild(i) != curtain) _right.GetChild(i).SetParent(_hiddenA, false);
             _boxA.RightMonitor = _hiddenA;
             _cover = curtain;
@@ -272,9 +273,9 @@ internal static class DualSideRuntime
         _boxB = new ProcessDataContainer
         {
             monoBehaviour = _boxA.monoBehaviour, assetManager = _boxA.assetManager, processManager = _flowB,
-            LeftMonitor = _hiddenB, RightMonitor = _right,
+            LeftMonitor = _hiddenB, RightMonitor = _right
         };
-        int was = Switch(1);
+        var was = Switch(1);
         try
         {
             if (credit) EmptySeat(0);
@@ -288,7 +289,7 @@ internal static class DualSideRuntime
             _flowB.SetMessageManager(windows);
             _flowB.AddProcess(new CommonProcess(_boxB), 10);
             if (!credit) { _flowB.AddProcess(new AdvertiseProcess(_boxB), 49); return; }
-            _flowB.AddProcess(new PleaseWaitProcess(_boxB), 50);
+            _flowB.AddProcess(new PleaseWaitProcess(_boxB));
             _flowB.Update();
             Tell(_boxB, ProcessType.CommonProcess, 30001);
             Tell(_boxB, ProcessType.CommonProcess, 60001);
@@ -328,7 +329,8 @@ internal static class DualSideRuntime
 
     private static void CloseB(bool logout)
     {
-        int was = Switch(1);
+        StagedStart.ClearManager(_flowB);
+        var was = Switch(1);
         try
         {
             if (logout) NetPacketUtil.ForcedUserLogout();
@@ -346,8 +348,8 @@ internal static class DualSideRuntime
             LifeB++;
             Switch(was);
         }
-        for (int i = _right.childCount - 1; i >= 0; i--) if (_right.GetChild(i) != _cover) Object.Destroy(_right.GetChild(i).gameObject);
-        for (int i = _hiddenB.childCount - 1; i >= 0; i--) Object.Destroy(_hiddenB.GetChild(i).gameObject);
+        for (var i = _right.childCount - 1; i >= 0; i--) if (_right.GetChild(i) != _cover) Object.Destroy(_right.GetChild(i).gameObject);
+        for (var i = _hiddenB.childCount - 1; i >= 0; i--) Object.Destroy(_hiddenB.GetChild(i).gameObject);
     }
 
     private static void FoldWith(ProcessManager __instance)
@@ -384,6 +386,7 @@ internal static class DualSideRuntime
         Switch(-1);
         if (credit) _state.HandBack();
         Seeded = false;
+        StagedStart.ClearAll();
         SplitGuards.ClearPartFade();
         SideReader.Reset();
         _flowB = null;
@@ -397,15 +400,15 @@ internal static class DualSideRuntime
 
     private static void Join()
     {
-        if (_boxA != null) _boxA.RightMonitor = _right;
-        if (_hiddenA != null) for (int i = _hiddenA.childCount - 1; i >= 0; i--) _hiddenA.GetChild(i).SetParent(_right, false);
+        _boxA?.RightMonitor = _right;
+        if (_hiddenA != null) for (var i = _hiddenA.childCount - 1; i >= 0; i--) _hiddenA.GetChild(i).SetParent(_right, false);
         foreach (var spot in new[] { _hiddenA, _hiddenB }) if (spot != null) Object.Destroy(spot.gameObject);
     }
 
     private static void ServeB()
     {
         if (!Seeded) return;
-        int was = Switch(1);
+        var was = Switch(1);
         try
         {
             _state.CreditB.Execute();
@@ -423,7 +426,7 @@ internal static class DualSideRuntime
     private static void CoinForB()
     {
         if (!Seeded) return;
-        int was = Switch(1);
+        var was = Switch(1);
         try { _state.CreditB.OnCoinIn?.Invoke(); }
         finally { Switch(was); }
     }

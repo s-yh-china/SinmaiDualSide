@@ -1,6 +1,5 @@
-using System;
 using System.Collections;
-using System.IO;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using HarmonyLib;
 using MAI2.Util;
@@ -14,27 +13,24 @@ using Acb = Manager.SoundManager.AcbID;
 namespace SinmaiDualSide.Audio;
 
 // Routes Side B's music stream to unused PlayerID.SystemEnd / AcbID.Max with L/R AISAC split and unlocks dual preview in ACF.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SideSound
 {
     private const int Music = (int)Player.Music, MusicB = (int)Player.SystemEnd;
     private const int MusicSheet = (int)Acb.Music, MusicSheetB = (int)Acb.Max;
     private const int SpeakerLeft = 4, SpeakerRight = 5, HeadphoneLeft = 2, HeadphoneRight = 3;
-    private static readonly float[] Master = { 1f, 1f };
+    private static readonly float[] Master = [1f, 1f];
     private static bool _patchingAcf;
 
-    internal static int[] MusicVoices => new[] { Music, MusicB };
+    internal static int[] MusicVoices => [Music, MusicB];
     internal static int MusicVoice => DualSideRuntime.Current == 1 ? MusicB : Music;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
-        void Pre(Type type, string name, string hook, Type[] args = null) =>
-            h.Patch(AccessTools.Method(type, name, args) ?? throw new MissingMethodException(type.Name, name),
-                prefix: new HarmonyMethod(typeof(SideSound), hook));
-
         Pre(typeof(SoundManager), nameof(SoundManager.Play), nameof(OwnCue));
         Pre(typeof(SoundManager), nameof(SoundManager.Stop), nameof(OwnVoice));
         Pre(typeof(SoundManager), nameof(SoundManager.Pause), nameof(OwnVoice));
-        Pre(typeof(SoundManager), nameof(SoundManager.IsPlaying), nameof(AskVoice), new[] { typeof(Player) });
+        Pre(typeof(SoundManager), nameof(SoundManager.IsPlaying), nameof(AskVoice), [typeof(Player)]);
         Pre(typeof(SoundManager), nameof(SoundManager.StopAll), nameof(StopOwn));
         Pre(typeof(SoundManager), nameof(SoundManager.PlayBGM), nameof(OwnTarget));
         Pre(typeof(SoundManager), nameof(SoundManager.StopBGM), nameof(OwnTarget));
@@ -42,40 +38,37 @@ internal static class SideSound
         Pre(typeof(SoundManager), nameof(SoundManager.SetPartnerVoiceCue), nameof(OwnTarget));
 
         var ctrl = typeof(SoundCtrl);
-        foreach (string name in new[] { "Pause", "Seek", "SetVolume", "SetAisac", "ClearAisac", "ClearAisacAll" }) Pre(ctrl, name, nameof(OwnPlayer));
-        foreach (string name in new[] { "GetPlayTiming", "IsPlaying", "IsPlayEnd" }) Pre(ctrl, name, nameof(AskPlayer));
-        Pre(ctrl, "Stop", nameof(OnStop), new[] { typeof(int), typeof(bool) });
-        Pre(ctrl, "LoadCueSheet", nameof(OnLoadCueSheet), new[] { typeof(int), typeof(string) });
-        Pre(ctrl, "UnloadCueSheet", nameof(OnUnloadCueSheet), new[] { typeof(int) });
-        Pre(ctrl, "Play", nameof(OnPlay), new[] { typeof(SoundCtrl.PlaySetting) });
+        foreach (var name in new[] { "Pause", "Seek", "SetVolume", "SetAisac", "ClearAisac", "ClearAisacAll" }) Pre(ctrl, name, nameof(OwnPlayer));
+        foreach (var name in new[] { "GetPlayTiming", "IsPlaying", "IsPlayEnd" }) Pre(ctrl, name, nameof(AskPlayer));
+        Pre(ctrl, "Stop", nameof(OnStop), [typeof(int), typeof(bool)]);
+        Pre(ctrl, "LoadCueSheet", nameof(OnLoadCueSheet), [typeof(int), typeof(string)]);
+        Pre(ctrl, "UnloadCueSheet", nameof(OnUnloadCueSheet), [typeof(int)]);
+        Pre(ctrl, "Play", nameof(OnPlay), [typeof(SoundCtrl.PlaySetting)]);
         Pre(ctrl, "SetHeadPhoneVolume", nameof(OwnHeadphone));
-        foreach (string name in new[] { "SetMasterVolume", "ResetMasterVolume" })
+        foreach (var name in new[] { "SetMasterVolume", "ResetMasterVolume" })
             h.Patch(AccessTools.Method(ctrl, name), postfix: new HarmonyMethod(typeof(SideSound), nameof(KeepMaster)));
 
         // Patch Mai2.acf Preview category CueLimit=1 -> none so both sides can preview songs simultaneously.
-        h.Patch(AccessTools.Method(typeof(CriAtomEx), nameof(CriAtomEx.RegisterAcf), new[] { typeof(CriFsBinder), typeof(string) }),
+        h.Patch(AccessTools.Method(typeof(CriAtomEx), nameof(CriAtomEx.RegisterAcf), [typeof(CriFsBinder), typeof(string)]),
             prefix: new HarmonyMethod(typeof(SideSound), nameof(PatchAcfFile)) { priority = Priority.Low });
-        h.Patch(AccessTools.Method(typeof(CriAtomEx), nameof(CriAtomEx.RegisterAcf), new[] { typeof(byte[]) }),
+        h.Patch(AccessTools.Method(typeof(CriAtomEx), nameof(CriAtomEx.RegisterAcf), [typeof(byte[])]),
             prefix: new HarmonyMethod(typeof(SideSound), nameof(PatchAcfData)) { priority = Priority.Low });
+        return;
+
+        void Pre(Type type, string name, string hook, Type[] args = null) =>
+            h.Patch(AccessTools.Method(type, name, args) ?? throw new MissingMethodException(type.Name, name),
+                prefix: new HarmonyMethod(typeof(SideSound), hook));
     }
 
     internal static void Split(bool split)
     {
         var ctrl = Singleton<SoundCtrl>.Instance;
         var players = (IDictionary)AccessTools.Field(typeof(SoundCtrl), "_players").GetValue(ctrl);
-        void Seat(int voice, object target, int speakerOff, int headphoneOff)
-        {
-            object player = players[voice] ?? throw new InvalidOperationException("no sound voice " + voice);
-            AccessTools.Method(player.GetType(), "SetTarget").Invoke(player, new[] { target });
-            ctrl.SetAisac(voice, speakerOff, 0f);
-            ctrl.SetAisac(voice, headphoneOff, 0f);
-        }
-
         var side = AccessTools.Field(players[Music].GetType(), "TargetID").FieldType;
         if (!split)
         {
             var headphone = (float[])AccessTools.Field(typeof(SoundCtrl), "_headPhoneVolume").GetValue(ctrl);
-            AccessTools.Method(players[Music].GetType(), "SetTarget").Invoke(players[Music], new[] { Enum.Parse(side, "All") });
+            AccessTools.Method(players[Music].GetType(), "SetTarget").Invoke(players[Music], [Enum.Parse(side, "All")]);
             ctrl.SetAisac(Music, SpeakerRight, Master[0]);
             ctrl.SetAisac(Music, HeadphoneRight, headphone[1]);
             return;
@@ -84,30 +77,39 @@ internal static class SideSound
         Seat(Music, Enum.Parse(side, "Left"), SpeakerRight, HeadphoneRight);
         Seat(MusicB, Enum.Parse(side, "Right"), SpeakerLeft, HeadphoneLeft);
         Master[0] = Master[1] = (float)AccessTools.Field(typeof(SoundCtrl), "_masterVolume").GetValue(ctrl);
+        return;
+
+        void Seat(int voice, object target, int speakerOff, int headphoneOff)
+        {
+            var player = players[voice] ?? throw new InvalidOperationException("no sound voice " + voice);
+            AccessTools.Method(player.GetType(), "SetTarget").Invoke(player, [target]);
+            ctrl.SetAisac(voice, speakerOff, 0f);
+            ctrl.SetAisac(voice, headphoneOff, 0f);
+        }
     }
 
     private static int Owner(int voice)
     {
-        if (voice == Music || voice == (int)Player.SystemAdvVoice0) return 0;
-        if (voice == MusicB || voice == (int)Player.SystemAdvVoice1) return 1;
+        if (voice is Music or (int)Player.SystemAdvVoice0) return 0;
+        if (voice is MusicB or (int)Player.SystemAdvVoice1) return 1;
         if (voice < (int)Player.Sound_Sepalate_Start) return -1;
         return voice < (int)Player.Sound_Sepalate_Right ? 0 : 1;
     }
 
     private static bool Mine(int voice)
     {
-        int owner = Owner(voice);
+        var owner = Owner(voice);
         return DualSideRuntime.Current < 0 || owner < 0 || owner == DualSideRuntime.Current;
     }
 
     private static bool OwnCue(ref Acb acbID, ref Player playerID, ref int target, int cueID, bool prepare, int startTime, float volume)
     {
-        int side = DualSideRuntime.Current;
+        var side = DualSideRuntime.Current;
         if (side < 0 || playerID == Player.SystemStart) return true;
         if (playerID == Player.Music)
         {
-            int mappedPlayer = MusicVoice;
-            int mappedAcb = side == 1 && acbID == Acb.Music ? MusicSheetB : (int)acbID;
+            var mappedPlayer = MusicVoice;
+            var mappedAcb = side == 1 && acbID == Acb.Music ? MusicSheetB : (int)acbID;
             // Write directly so SoundManager.Play's target+cueID dedup cannot drop MusicPrepare(cueID=0) behind a same-frame SE/Voice cue 0.
             SoundManager.PlayingCueInfoList[mappedPlayer] = new SoundManager.PlayCueInfo(mappedAcb, mappedPlayer, cueID, prepare, side, startTime, volume);
             return false;
@@ -144,7 +146,7 @@ internal static class SideSound
 
     private static bool OnPlay(SoundCtrl.PlaySetting setting, ref float ____masterVolume)
     {
-        int owner = Owner(setting.PlayerID);
+        var owner = Owner(setting.PlayerID);
         if (DualSideRuntime.Seeded && owner >= 0) ____masterVolume = Master[owner];
         return AsyncCueSheet.OnPlay(setting);
     }
@@ -161,7 +163,7 @@ internal static class SideSound
     private static bool StopOwn()
     {
         if (DualSideRuntime.Current < 0) return true;
-        for (int voice = 0; voice < SoundManager.PlayingCueInfoList.Length; voice++)
+        for (var voice = 0; voice < SoundManager.PlayingCueInfoList.Length; voice++)
             if (Owner(voice) == DualSideRuntime.Current) SoundManager.Stop((Player)voice);
         return false;
     }
@@ -212,59 +214,69 @@ internal static class SideSound
         if (data == null || data.Length < 32 || data[0] != '@' || data[1] != 'U' || data[2] != 'T' || data[3] != 'F')
             return false;
 
-        int b = 8;
+        const int b = 8;
         int rowsOff = ReadU16(data, b + 2), strOff = ReadI32(data, b + 4), dataOff = ReadI32(data, b + 8);
         int numCols = ReadU16(data, b + 16), numRows = ReadI32(data, b + 20);
         if (numRows < 1) return false;
 
         int p = b + 24, rp = b + rowsOff, catOff = -1;
-        for (int i = 0; i < numCols; i++)
+        for (var i = 0; i < numCols; i++)
         {
-            byte flags = data[p++];
+            var flags = data[p++];
             int ct = flags & 0x0F, st = flags & 0xF0, nameOff = ReadI32(data, p);
             p += 4;
-            int sz = UtfColSize(ct);
+            var sz = UtfColSize(ct);
             if (sz < 0) return false;
-            if (st == 0x30) { p += sz; }
-            else if (st == 0x50)
+            switch (st)
             {
-                if (ct == 11 && ReadCString(data, b + strOff + nameOff) == "CategoryTable")
-                    catOff = b + dataOff + ReadI32(data, rp);
-                rp += sz;
+                case 0x30:
+                    p += sz;
+                    break;
+                case 0x50:
+                    if (ct == 11 && ReadCString(data, b + strOff + nameOff) == "CategoryTable")
+                        catOff = b + dataOff + ReadI32(data, rp);
+                    rp += sz;
+                    break;
             }
         }
         if (catOff < 0 || catOff + 32 > data.Length || data[catOff] != '@' || data[catOff + 1] != 'U' || data[catOff + 2] != 'T' || data[catOff + 3] != 'F')
             return false;
 
-        int cb = catOff + 8;
+        var cb = catOff + 8;
         int cRowsOff = ReadU16(data, cb + 2), cStrOff = ReadI32(data, cb + 4);
         int cNumCols = ReadU16(data, cb + 16), cRowLen = ReadU16(data, cb + 18), cNumRows = ReadI32(data, cb + 20);
 
         int cp = cb + 24, idCol = -1, cmdCol = -1, cursor = 0;
-        for (int i = 0; i < cNumCols; i++)
+        for (var i = 0; i < cNumCols; i++)
         {
-            byte flags = data[cp++];
+            var flags = data[cp++];
             int ct = flags & 0x0F, st = flags & 0xF0, nameOff = ReadI32(data, cp);
             cp += 4;
-            int sz = UtfColSize(ct);
+            var sz = UtfColSize(ct);
             if (sz < 0) return false;
-            if (st == 0x30) { cp += sz; }
-            else if (st == 0x50)
+            switch (st)
             {
-                string name = ReadCString(data, cb + cStrOff + nameOff);
-                if (name == "Id" && ct == 4) idCol = cursor;
-                else if (name == "CommandIndex" && ct == 2) cmdCol = cursor;
-                cursor += sz;
+                case 0x30:
+                    cp += sz;
+                    break;
+                case 0x50:
+                {
+                    var name = ReadCString(data, cb + cStrOff + nameOff);
+                    if (name == "Id" && ct == 4) idCol = cursor;
+                    else if (name == "CommandIndex" && ct == 2) cmdCol = cursor;
+                    cursor += sz;
+                    break;
+                }
             }
         }
         if (idCol < 0 || cmdCol < 0) return false;
 
-        for (int r = 0; r < cNumRows; r++)
+        for (var r = 0; r < cNumRows; r++)
         {
-            int rowStart = cb + cRowsOff + r * cRowLen;
+            var rowStart = cb + cRowsOff + r * cRowLen;
             if (rowStart + cRowLen > data.Length) break;
             if (ReadI32(data, rowStart + idCol) != 1) continue;
-            int cmdPos = rowStart + cmdCol;
+            var cmdPos = rowStart + cmdCol;
             if (ReadU16(data, cmdPos) == 0xFFFF) return false;
             data[cmdPos] = 0xFF;
             data[cmdPos + 1] = 0xFF;
@@ -279,15 +291,15 @@ internal static class SideSound
         2 or 3 => 2,
         4 or 5 or 8 or 10 => 4,
         6 or 7 or 9 or 11 => 8,
-        _ => -1,
+        _ => -1
     };
 
-    private static int ReadU16(byte[] d, int o) => (d[o] << 8) | d[o + 1];
-    private static int ReadI32(byte[] d, int o) => (d[o] << 24) | (d[o + 1] << 16) | (d[o + 2] << 8) | d[o + 3];
+    private static int ReadU16(byte[] d, int o) => d[o] << 8 | d[o + 1];
+    private static int ReadI32(byte[] d, int o) => d[o] << 24 | d[o + 1] << 16 | d[o + 2] << 8 | d[o + 3];
 
     private static string ReadCString(byte[] d, int o)
     {
-        int end = o;
+        var end = o;
         while (end < d.Length && d[end] != 0) end++;
         return Encoding.ASCII.GetString(d, o, end - o);
     }

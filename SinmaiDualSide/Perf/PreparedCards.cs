@@ -1,6 +1,5 @@
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -12,6 +11,7 @@ using Object = UnityEngine.Object;
 namespace SinmaiDualSide.Perf;
 
 // Pre-instantiates standby DaisyChainList cards on calm frames and wakes them incrementally during StagedStart.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class PreparedCards
 {
     private const int PerTemplateCap = 128;
@@ -21,7 +21,7 @@ internal static class PreparedCards
 
     private static readonly Dictionary<int, Queue<ChainObject>> Slots = new();
     private static readonly Dictionary<string, Queue<ChainObject>> SlotsByName = new(StringComparer.Ordinal);
-    private static readonly List<ChainObject> DualTemplates = new();
+    private static readonly List<ChainObject> DualTemplates = [];
     private static readonly HashSet<string> LoggedMissNames = new(StringComparer.Ordinal);
     private static GameObject _staging;
     private static bool _enabled;
@@ -46,13 +46,13 @@ internal static class PreparedCards
         h.Patch(site,
             prefix: new HarmonyMethod(typeof(PreparedCards), nameof(SkipAlreadyInitializedList)),
             transpiler: new HarmonyMethod(typeof(PreparedCards), nameof(UseStandby)));
-        h.Patch(AccessTools.Method(typeof(ChainObject), nameof(ChainObject.SetChainActive), new[] { typeof(bool) }),
+        h.Patch(AccessTools.Method(typeof(ChainObject), nameof(ChainObject.SetChainActive), [typeof(bool)]),
             postfix: new HarmonyMethod(typeof(PreparedCards), nameof(EnsureActiveWhenShown)));
     }
 
     private static bool SkipAlreadyInitializedList(DaisyChainList __instance) =>
         !(_scrollCardField?.GetValue(__instance) != null
-          && _chainObjectListField?.GetValue(__instance) is List<ChainObject> list && list.Count >= 11);
+          && _chainObjectListField?.GetValue(__instance) is List<ChainObject> { Count: >= 11 });
 
     // Builds DaisyChainList standby cards incrementally and wakes active slots behind the curtain so first Deploy does not spike.
     internal static bool InitChainStep(DaisyChainList list, int countPerStep, int maxActiveCards = 11)
@@ -72,10 +72,10 @@ internal static class PreparedCards
         var sepList = _separateObjectListField?.GetValue(list) as List<SeparateBaseChainObject>;
         if (view == null || src == null) { list.Initialize(); return true; }
 
-        int done = 0;
+        var done = 0;
         while (cards.Count < 11 && done < countPerStep)
         {
-            int idx = cards.Count;
+            var idx = cards.Count;
             var card = TakeCore(src, view, wake: idx < maxActiveCards);
             card.name = card.name.Replace("(Clone)", idx.ToString("00"));
             card.SetChainActive(false);
@@ -113,7 +113,7 @@ internal static class PreparedCards
         var code = new List<CodeInstruction>(original);
         var sites = new List<CodeInstruction>();
         CodeInstruction ornament = null;
-        int ornaments = 0;
+        var ornaments = 0;
         foreach (var op in code)
         {
             if (op.opcode != OpCodes.Call || op.operand is not MethodInfo call || call.DeclaringType != typeof(Object)
@@ -167,18 +167,6 @@ internal static class PreparedCards
     {
         if (!_enabled || prefab == null) return;
         DualTemplates.Clear();
-        void AddTemplate(ChainObject src)
-        {
-            if (src == null || src.gameObject.scene.IsValid()) return;
-            int id = src.GetInstanceID();
-            if (!Slots.TryGetValue(id, out var q))
-            {
-                q = new Queue<ChainObject>(PerTemplateCap);
-                Slots.Add(id, q);
-                if (!SlotsByName.ContainsKey(src.name)) SlotsByName.Add(src.name, q);
-            }
-            if (!DualTemplates.Contains(src)) DualTemplates.Add(src);
-        }
         foreach (var list in prefab.GetComponentsInChildren<DaisyChainList>(true))
         {
             AddTemplate(_source.GetValue(list) as ChainObject);
@@ -187,24 +175,39 @@ internal static class PreparedCards
         if (DualTemplates.Count == 0) return;
         if (_staging == null)
         {
-            _staging = new GameObject("SinmaiDualSide.StandbyCards");
-            _staging.transform.position = new Vector3(100000f, 100000f, 0f);
-            _staging.transform.localScale = Vector3.zero;
+            _staging = new GameObject("SinmaiDualSide.StandbyCards")
+            {
+                transform = { position = new Vector3(100000f, 100000f, 0f), localScale = Vector3.zero }
+            };
             Object.DontDestroyOnLoad(_staging);
         }
         MelonLogger.Msg($"[DualSide] PreparedCards armed: {DualTemplates.Count} templates (cap={PerTemplateCap})");
+        return;
+
+        void AddTemplate(ChainObject src)
+        {
+            if (src == null || src.gameObject.scene.IsValid()) return;
+            var id = src.GetInstanceID();
+            if (!Slots.TryGetValue(id, out var q))
+            {
+                q = new Queue<ChainObject>(PerTemplateCap);
+                Slots.Add(id, q);
+                if (!SlotsByName.ContainsKey(src.name)) SlotsByName.Add(src.name, q);
+            }
+            if (!DualTemplates.Contains(src)) DualTemplates.Add(src);
+        }
     }
 
     internal static void StepDualPool()
     {
         if (!_enabled || DualTemplates.Count == 0 || _staging == null || Time.unscaledDeltaTime > 0.018f) return;
-        long start = Stopwatch.GetTimestamp();
-        int made = 0;
-        for (int n = 0; n < DualTemplates.Count * 2 && made < MaxPerFrame; n++)
+        var start = Stopwatch.GetTimestamp();
+        var made = 0;
+        for (var n = 0; n < DualTemplates.Count * 2 && made < MaxPerFrame; n++)
         {
             var tpl = DualTemplates[_dualTemplateCursor++ % DualTemplates.Count];
             if (tpl == null) continue;
-            int id = tpl.GetInstanceID();
+            var id = tpl.GetInstanceID();
             if (!Slots.TryGetValue(id, out var q)) { q = new Queue<ChainObject>(PerTemplateCap); Slots[id] = q; }
             if (q.Count >= PerTemplateCap) continue;
             var item = Object.Instantiate(tpl, _staging.transform);

@@ -1,4 +1,4 @@
-using System;
+using System.Diagnostics.CodeAnalysis;
 using HarmonyLib;
 using MAI2.Util;
 using Manager;
@@ -10,6 +10,7 @@ using Type = System.Type;
 namespace SinmaiDualSide.Core;
 
 // Unlocks FREEDOM mode for two players, drives Side B's independent countdown while split, and keeps time-up animations working.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class FreedomForTwo
 {
     private static readonly AccessTools.FieldRef<GenericProcess, GenericMonitor[]> Timers = AccessTools.FieldRefAccess<GenericProcess, GenericMonitor[]>("_monitors");
@@ -24,16 +25,17 @@ internal static class FreedomForTwo
         _freedomTime = AccessTools.StaticFieldRefAccess<long>(AccessTools.Field(typeof(GameManager), "_freedomTime"));
         _setFreedomCountDown = (Action<bool>)Delegate.CreateDelegate(typeof(Action<bool>), AccessTools.PropertySetter(typeof(GameManager), "IsFreedomCountDown"));
 
+        Patch(typeof(ModeSelectMonitor), nameof(ModeSelectMonitor.SetModeSelectTypeDisable), nameof(Offered));
+        Patch(typeof(GenericProcess), nameof(GenericProcess.SetVisibleTimer), nameof(TimerForBoth), args: [typeof(int), typeof(bool)]);
+        Patch(typeof(GameManager), nameof(GameManager.UpdateGameTimer), nameof(Counting), nameof(AfterUpdateGameTimer));
+        Patch(typeof(NextTrackProcess), nameof(NextTrackProcess.ProcessingProcess), nameof(BeforeTimeUp), nameof(TimeUpForBoth));
+        Patch(typeof(PleaseWaitProcess), "FreedomModeAimeReaderUpdate", nameof(CardEndsIt));
+        return;
+
         void Patch(Type type, string name, string before, string after = null, Type[] args = null) =>
             h.Patch(AccessTools.DeclaredMethod(type, name, args) ?? throw new MissingMethodException(type.Name, name),
                 before == null ? null : new HarmonyMethod(typeof(FreedomForTwo), before),
                 after == null ? null : new HarmonyMethod(typeof(FreedomForTwo), after));
-
-        Patch(typeof(ModeSelectMonitor), nameof(ModeSelectMonitor.SetModeSelectTypeDisable), nameof(Offered));
-        Patch(typeof(GenericProcess), nameof(GenericProcess.SetVisibleTimer), nameof(TimerForBoth), args: new[] { typeof(int), typeof(bool) });
-        Patch(typeof(GameManager), nameof(GameManager.UpdateGameTimer), nameof(Counting), nameof(AfterUpdateGameTimer));
-        Patch(typeof(NextTrackProcess), nameof(NextTrackProcess.ProcessingProcess), nameof(BeforeTimeUp), nameof(TimeUpForBoth));
-        Patch(typeof(PleaseWaitProcess), "FreedomModeAimeReaderUpdate", nameof(CardEndsIt));
     }
 
     private static bool Two
@@ -48,7 +50,7 @@ internal static class FreedomForTwo
     private static bool Offered(int id)
     {
         if (id != (int)ModeSelectMonitor.ModeSelectType.ModeSelectTypeFreedom || !Two || GameManager.IsEventMode) return true;
-        for (int player = 0; player < 2; player++)
+        for (var player = 0; player < 2; player++)
             if (Singleton<UserDataManager>.Instance.GetUserData(player).UserType == UserData.UserIDType.New) return true;
         return false;
     }
@@ -72,11 +74,11 @@ internal static class FreedomForTwo
     {
         Ends(__state);
         if (!DualSideRuntime.Seeded || DualSideRuntime.Current == 1) return;
-        int was = DualSideRuntime.Switch(1);
+        var was = DualSideRuntime.Switch(1);
         try
         {
-            bool counting = GameManager.IsFreedomCountDown;
-            ref long left = ref _freedomTime();
+            var counting = GameManager.IsFreedomCountDown;
+            ref var left = ref _freedomTime();
             if (left <= 0) _setFreedomCountDown(false);
             Ends(counting);
             if (GameManager.IsFreedomMode && GameManager.IsFreedomCountDown && !GameManager.IsFreedomTimerPause)

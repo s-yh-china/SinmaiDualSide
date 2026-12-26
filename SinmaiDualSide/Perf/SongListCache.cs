@@ -1,6 +1,5 @@
-using System;
-using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using HarmonyLib;
 using MAI2.Util;
@@ -14,6 +13,7 @@ using Type = System.Type;
 namespace SinmaiDualSide.Perf;
 
 // Per-side incremental cache for NotesListManager.CreateScore, MusicSelectProcess.registerMusic, and CategoryTabSort.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SongListCache
 {
     private sealed class SortEntry
@@ -24,20 +24,20 @@ internal static class SongListCache
     }
 
     private static readonly string[] CachedFieldNames =
-    {
+    [
         "_newCombineMusicDataList", "_combineRankingDataList", "_combineSpecialRomDataList",
         "_combineTournamentDataListList", "_combineCircleDataList", "_combineFavouriteDataList",
         "_combineRatingDataList", "_combineBonusDataList", "_combineGhostDataList",
         "_combineMapTaskDataList", "_combineChallengeDataList", "_combineRecommendRateDataList",
-        "_combineMaiListDataList", "_combineUtageDataList",
-    };
+        "_combineMaiListDataList", "_combineUtageDataList"
+    ];
 
     private static readonly FieldInfo NotesListField = AccessTools.Field(typeof(NotesListManager), "_notesList");
     private static readonly MethodInfo IsUnlockBase = AccessTools.Method(typeof(NotesListManager), "IsUnlockBase");
     private static readonly MethodInfo IsUnlockMaster = AccessTools.Method(typeof(NotesListManager), "IsUnlockMaster",
-        new[] { typeof(int), typeof(int), typeof(bool), typeof(bool) });
+        [typeof(int), typeof(int), typeof(bool), typeof(bool)]);
     private static readonly MethodInfo IsUnlockReMaster = AccessTools.Method(typeof(NotesListManager), "IsUnlockReMaster",
-        new[] { typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) });
+        [typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool)]);
     private static readonly MethodInfo IsUnlockStrong = AccessTools.Method(typeof(NotesListManager), "IsUnlockStrong");
     private static readonly MethodInfo IsFavouriteMusic = AccessTools.Method(typeof(NotesListManager), "IsFavouriteMusic");
     private static readonly MethodInfo AddVsGhost = AccessTools.Method(typeof(NotesListManager), "AddVsGhost");
@@ -81,7 +81,7 @@ internal static class SongListCache
 
         var t = typeof(MusicSelectProcess);
         _cachedFields = new FieldInfo[CachedFieldNames.Length];
-        for (int i = 0; i < CachedFieldNames.Length; i++)
+        for (var i = 0; i < CachedFieldNames.Length; i++)
         {
             _cachedFields[i] = AccessTools.Field(t, CachedFieldNames[i]);
             if (_cachedFields[i] == null) { MelonLogger.Warning($"[DualSide] SongListCache field missing: {CachedFieldNames[i]}"); return; }
@@ -115,9 +115,9 @@ internal static class SongListCache
 
     internal static void OnParted()
     {
-        for (int side = 0; side < 2; side++)
+        for (var side = 0; side < 2; side++)
         {
-            int was = DualSideRuntime.Switch(side);
+            var was = DualSideRuntime.Switch(side);
             try
             {
                 _notesDirty = false;
@@ -143,24 +143,24 @@ internal static class SongListCache
 
     private static void RememberPlayedSong()
     {
-        int side = DualSideRuntime.Current;
+        var side = DualSideRuntime.Current;
         if (side is 0 or 1) _lastPlayedMusicId = GameManager.SelectMusicID[side];
     }
 
     private static string BuildUserSnapshot(int side)
     {
         var u = Singleton<UserDataManager>.Instance.GetUserData(side);
-        if (u == null || !u.IsEntry) return null;
+        if (u is not { IsEntry: true }) return null;
         return $"{u.Detail.UserID}:{u.MusicUnlockList.Count}:{u.MusicUnlockMasterList.Count}:{u.MusicUnlockReMasterList.Count}:{u.MusicUnlockStrongList.Count}:{u.NewFavoriteMusicList.Count}:{u.FavoriteItemMusicList.Count}:{GameManager.IsEventMode}:{GameManager.IsCourseMode}:{GameManager.IsFreedomMode}";
     }
 
     private static bool BeforeCreateScore(NotesListManager __instance)
     {
         if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1)) return true;
-        int side = DualSideRuntime.Current;
+        var side = DualSideRuntime.Current;
         var dict = NotesListField.GetValue(__instance) as SortedDictionary<int, NotesWrapper>;
         if (_notesDirty || dict == null || dict.Count == 0) return true;
-        string snap = BuildUserSnapshot(side);
+        var snap = BuildUserSnapshot(side);
         if (snap == null || snap != _notesKey) return true;
         if (_lastPlayedMusicId > 0 && dict.TryGetValue(_lastPlayedMusicId, out var wrapper))
         {
@@ -172,7 +172,7 @@ internal static class SongListCache
 
     private static void AfterCreateScore()
     {
-        int side = DualSideRuntime.Current;
+        var side = DualSideRuntime.Current;
         _notesDirty = false;
         _notesKey = BuildUserSnapshot(side is 0 or 1 ? side : 0);
     }
@@ -183,32 +183,34 @@ internal static class SongListCache
         {
             var data = Singleton<DataManager>.Instance.GetMusic(musicId);
             if (data == null || w == null) return;
-            bool isSpecial = w.SpecialUnlock;
+            var isSpecial = w.SpecialUnlock;
             if (IsFavouriteMusic != null && w.IsFavouriteMusic != null && side < w.IsFavouriteMusic.Length)
-                w.IsFavouriteMusic[side] = (bool)IsFavouriteMusic.Invoke(mgr, new object[] { musicId, side });
+                w.IsFavouriteMusic[side] = (bool)IsFavouriteMusic.Invoke(mgr, [musicId, side]);
             if (IsUnlockBase != null && w.IsUnlock != null && side < w.IsUnlock.Count)
-                w.IsUnlock[side] = (bool)IsUnlockBase.Invoke(mgr, new object[] { musicId, side, isSpecial, false });
+                w.IsUnlock[side] = (bool)IsUnlockBase.Invoke(mgr, [musicId, side, isSpecial, false]);
             if (w.IsNeedUnlock != null && side < w.IsNeedUnlock.Length && w.IsNeedUnlock[side] != null)
             {
                 var need = w.IsNeedUnlock[side];
                 if (IsUnlockMaster != null && need.Count > 3)
-                    need[3] = !(bool)IsUnlockMaster.Invoke(mgr, new object[] { musicId, side, isSpecial, true });
+                    need[3] = !(bool)IsUnlockMaster.Invoke(mgr, [musicId, side, isSpecial, true]);
                 if (IsUnlockReMaster != null && need.Count > 4)
-                    need[4] = !(bool)IsUnlockReMaster.Invoke(mgr, new object[] { musicId, side, data.subEventName.id, isSpecial, true });
+                    need[4] = !(bool)IsUnlockReMaster.Invoke(mgr, [musicId, side, data.subEventName.id, isSpecial, true]);
                 if (IsUnlockStrong != null && need.Count > 5)
-                    need[5] = !(bool)IsUnlockStrong.Invoke(mgr, new object[] { musicId, side });
+                    need[5] = !(bool)IsUnlockStrong.Invoke(mgr, [musicId, side]);
             }
+
+            RefreshGhosts(w.VsGhost, AddVsGhost);
+            RefreshGhosts(w.MapGhost, AddMapGhost);
+            RefreshGhosts(w.BossGhost, AddBossGhost);
+            RefreshGhosts(w.ReliefGhost, AddReliefGhost);
+            return;
 
             void RefreshGhosts(List<GhostMatchData>[] table, MethodInfo adder)
             {
                 if (table == null || side >= table.Length || table[side] == null || adder == null) return;
                 table[side].Clear();
-                for (int diff = 0; diff < 5; diff++) adder.Invoke(mgr, new object[] { table[side], musicId, diff, side });
+                for (var diff = 0; diff < 5; diff++) adder.Invoke(mgr, [table[side], musicId, diff, side]);
             }
-            RefreshGhosts(w.VsGhost, AddVsGhost);
-            RefreshGhosts(w.MapGhost, AddMapGhost);
-            RefreshGhosts(w.BossGhost, AddBossGhost);
-            RefreshGhosts(w.ReliefGhost, AddReliefGhost);
         }
         catch (Exception ex)
         {
@@ -220,48 +222,51 @@ internal static class SongListCache
     private static bool SafeGetGhostToEnum(GhostManager __instance, GhostManager.GhostTarget target, ref UserGhost __result)
     {
         if (__instance == null) return true;
-        int t = (int)target;
-        bool OutOfRange(System.Collections.ICollection list, int idx) => list == null || idx >= list.Count;
-        if (t is >= (int)GhostManager.GhostTarget.MapGhost1_1P and <= (int)GhostManager.GhostTarget.MapGhost3_1P
-            && OutOfRange(__instance.GetMapGhostList(0), t - (int)GhostManager.GhostTarget.MapGhost1_1P))
-        { __result = null; return false; }
-        if (t is >= (int)GhostManager.GhostTarget.MapGhost1_2P and <= (int)GhostManager.GhostTarget.MapGhost3_2P
-            && OutOfRange(__instance.GetMapGhostList(1), t - (int)GhostManager.GhostTarget.MapGhost1_2P))
-        { __result = null; return false; }
-        if (t is >= (int)GhostManager.GhostTarget.VsGhost1_1P and <= (int)GhostManager.GhostTarget.VsGhost15_1P
-            && OutOfRange(__instance.GetVsGhostList(0), t - (int)GhostManager.GhostTarget.VsGhost1_1P))
-        { __result = null; return false; }
-        if (t is >= (int)GhostManager.GhostTarget.VsGhost1_2P and <= (int)GhostManager.GhostTarget.VsGhost15_2P
-            && OutOfRange(__instance.GetVsGhostList(1), t - (int)GhostManager.GhostTarget.VsGhost1_2P))
-        { __result = null; return false; }
-        return true;
+        var t = (int)target;
+        var outOfRange = t switch
+        {
+            >= (int)GhostManager.GhostTarget.MapGhost1_1P and <= (int)GhostManager.GhostTarget.MapGhost3_1P =>
+                OutOfRange(__instance.GetMapGhostList(0), t - (int)GhostManager.GhostTarget.MapGhost1_1P),
+            >= (int)GhostManager.GhostTarget.MapGhost1_2P and <= (int)GhostManager.GhostTarget.MapGhost3_2P =>
+                OutOfRange(__instance.GetMapGhostList(1), t - (int)GhostManager.GhostTarget.MapGhost1_2P),
+            >= (int)GhostManager.GhostTarget.VsGhost1_1P and <= (int)GhostManager.GhostTarget.VsGhost15_1P =>
+                OutOfRange(__instance.GetVsGhostList(0), t - (int)GhostManager.GhostTarget.VsGhost1_1P),
+            >= (int)GhostManager.GhostTarget.VsGhost1_2P and <= (int)GhostManager.GhostTarget.VsGhost15_2P =>
+                OutOfRange(__instance.GetVsGhostList(1), t - (int)GhostManager.GhostTarget.VsGhost1_2P),
+            _ => false
+        };
+        if (!outOfRange) return true;
+        __result = null;
+        return false;
+
+        static bool OutOfRange(System.Collections.ICollection list, int idx) => list == null || idx >= list.Count;
     }
 
     private static string BuildListKey(MusicSelectProcess proc, int side)
     {
-        string baseKey = BuildUserSnapshot(side);
+        var baseKey = BuildUserSnapshot(side);
         if (baseKey == null) return null;
-        int favCount = (_favListField?.GetValue(proc) as List<int>[])?[side]?.Count ?? 0;
-        int rateCount = (_rateListField?.GetValue(proc) as Array)?.GetValue(side) is System.Collections.ICollection c ? c.Count : 0;
-        bool openRating = GameManager.IsPassEffectOpenRatingFolder != null && side < GameManager.IsPassEffectOpenRatingFolder.Length && GameManager.IsPassEffectOpenRatingFolder[side];
+        var favCount = (_favListField?.GetValue(proc) as List<int>[])?[side]?.Count ?? 0;
+        var rateCount = (_rateListField?.GetValue(proc) as Array)?.GetValue(side) is System.Collections.ICollection c ? c.Count : 0;
+        var openRating = GameManager.IsPassEffectOpenRatingFolder != null && side < GameManager.IsPassEffectOpenRatingFolder.Length && GameManager.IsPassEffectOpenRatingFolder[side];
         var gm = Singleton<GhostManager>.Instance;
-        int vsCnt = gm?.GetVsGhostList(side)?.Count ?? 0;
-        int mapCnt = gm?.GetMapGhostList(side)?.Count ?? 0;
+        var vsCnt = gm?.GetVsGhostList(side)?.Count ?? 0;
+        var mapCnt = gm?.GetMapGhostList(side)?.Count ?? 0;
         var boss = gm?.GetBossGhostList(side);
-        ulong bossId = boss != null && boss.IsUsed ? boss.Id : 0UL;
+        var bossId = boss is { IsUsed: true } ? boss.Id : 0UL;
         return $"{baseKey}|{favCount}|{rateCount}|{openRating}|{_utage1PField?.GetValue(proc)}|{_utage2PField?.GetValue(proc)}|{vsCnt}|{mapCnt}|{bossId}";
     }
 
     private static bool BeforeRegisterMusic(MusicSelectProcess __instance)
     {
         if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1)) return true;
-        int side = DualSideRuntime.Current;
+        var side = DualSideRuntime.Current;
         if (_listValues == null) { _listMisses++; return true; }
-        string key = BuildListKey(__instance, side);
+        var key = BuildListKey(__instance, side);
         if (key == null || key != _listKey) { _listMisses++; return true; }
         try
         {
-            for (int i = 0; i < _cachedFields.Length; i++) _cachedFields[i].SetValue(__instance, _listValues[i]);
+            for (var i = 0; i < _cachedFields.Length; i++) _cachedFields[i].SetValue(__instance, _listValues[i]);
             _connectListField.SetValue(__instance, new List<MusicSelectProcess.CombineMusicSelectData>());
             if (!GameManager.IsFreedomMode && !GameManager.IsCourseMode) _setConnectData?.Invoke(__instance, null);
             _listHits++;
@@ -278,10 +283,10 @@ internal static class SongListCache
     private static void AfterRegisterMusic(MusicSelectProcess __instance)
     {
         if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1)) return;
-        string key = BuildListKey(__instance, DualSideRuntime.Current);
+        var key = BuildListKey(__instance, DualSideRuntime.Current);
         if (key == null) return;
         var snap = new object[_cachedFields.Length];
-        for (int i = 0; i < _cachedFields.Length; i++) snap[i] = _cachedFields[i].GetValue(__instance);
+        for (var i = 0; i < _cachedFields.Length; i++) snap[i] = _cachedFields[i].GetValue(__instance);
         _listValues = snap;
         if (!string.Equals(_listKey, key, StringComparison.Ordinal)) _sortCache = null;
         _listKey = key;
@@ -289,14 +294,14 @@ internal static class SongListCache
 
     private static string BuildSortKey(MusicSelectProcess proc, int side, int player)
     {
-        string baseKey = BuildListKey(proc, side);
+        var baseKey = BuildListKey(proc, side);
         return baseKey == null ? null : $"{baseKey}|{player}|{_catSortField?.GetValue(proc)}|{_musicSortField?.GetValue(proc)}|{_playStatusField?.GetValue(proc)}";
     }
 
     private static bool BeforeCategoryTabSort(MusicSelectProcess __instance, int player, ref object __result)
     {
         if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1) || _sortCache == null) return true;
-        string key = BuildSortKey(__instance, DualSideRuntime.Current, player);
+        var key = BuildSortKey(__instance, DualSideRuntime.Current, player);
         if (key == null || !_sortCache.TryGetValue(key, out var entry) || entry?.Result == null) { _sortMisses++; return true; }
         try
         {
@@ -329,17 +334,17 @@ internal static class SongListCache
     private static void AfterCategoryTabSort(MusicSelectProcess __instance, int player, object __result)
     {
         if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1) || __result == null) return;
-        string key = BuildSortKey(__instance, DualSideRuntime.Current, player);
+        var key = BuildSortKey(__instance, DualSideRuntime.Current, player);
         if (key == null) return;
         var names = _catNameListProp?.GetValue(__instance, null) as List<string>;
         _sortCache ??= new Dictionary<string, SortEntry>(4, StringComparer.Ordinal);
         _sortCache[key] = new SortEntry
         {
             Result = __result,
-            CategoryNames = names != null ? new List<string>(names) : null,
+            CategoryNames = names != null ? [.. names] : null,
             IsLevel = _isLevelProp != null && (bool)_isLevelProp.GetValue(__instance, null),
             IsRank = _isRankProp != null && (bool)_isRankProp.GetValue(__instance, null),
-            IsVersion = _isVersionProp != null && (bool)_isVersionProp.GetValue(__instance, null),
+            IsVersion = _isVersionProp != null && (bool)_isVersionProp.GetValue(__instance, null)
         };
     }
 

@@ -1,4 +1,3 @@
-using System;
 using SinmaiDualSide.Core;
 
 namespace SinmaiDualSide;

@@ -1,8 +1,7 @@
-using System;
 using System.Collections;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.IO;
 using System.Reflection;
 using System.Text;
 using HarmonyLib;
@@ -16,6 +15,7 @@ using Type = System.Type;
 namespace SinmaiDualSide.Audio;
 
 // Locks each side's note clock to its CRI audio-synced timer so cross-side page stalls do not leave audio/chart drifted.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class MusicClock
 {
     private const int Recent = 15;
@@ -33,7 +33,8 @@ internal static class MusicClock
     [PerSide] private static double _target, _natural, _slewed;
     [PerSide] private static int _steps, _recentCount;
     [PerSide] private static string _holdNote;
-    [PerSide] private static double[] RecentOffsets = new double[Recent];
+    [SuppressMessage("ReSharper", "FieldCanBeMadeReadOnly.Local")]
+    [PerSide] private static double[] _recentOffsets = new double[Recent];
     private static MusicStartStore _store;
 
     internal static void Install(HarmonyLib.Harmony h)
@@ -67,7 +68,7 @@ internal static class MusicClock
         try
         {
             var add = AccessTools.Method(__0.GetType(), "AddUseSyncTimerPlayerID");
-            foreach (int voice in SideSound.MusicVoices) add.Invoke(__0, new object[] { voice });
+            foreach (var voice in SideSound.MusicVoices) add.Invoke(__0, [voice]);
             _canHold = true;
         }
         catch (Exception ex) { MelonLogger.Warning($"[DualSide] Audio-synced timer unavailable: {ex.Message}"); }
@@ -87,8 +88,8 @@ internal static class MusicClock
         {
             if (!(bool)_isPlaying.GetValue(null)) return;
             var players = _players.GetValue(Singleton<SoundCtrl>.Instance) as IDictionary;
-            int voice = SideSound.MusicVoice;
-            object player = players != null && players.Contains(voice) ? players[voice] : null;
+            var voice = SideSound.MusicVoice;
+            var player = players != null && players.Contains(voice) ? players[voice] : null;
             if (player == null) return;
             _playback = (CriAtomExPlayback)_lastPlayBack.GetValue(player);
             _armQpc = Stopwatch.GetTimestamp();
@@ -123,7 +124,7 @@ internal static class MusicClock
         double offset = NotesManager.GetCurrentMsec() - audio;
         if (!_holding)
         {
-            if (offset < MinStart || offset > MaxStart) { StopHold($"start offset {offset:0.0} ms outside {MinStart}-{MaxStart}"); return; }
+            if (offset is < MinStart or > MaxStart) { StopHold($"start offset {offset:0.0} ms outside {MinStart}-{MaxStart}"); return; }
             _holding = true;
             _natural = offset;
             _target = _store.Songs == 0 ? _natural : _store.Mean;
@@ -132,9 +133,9 @@ internal static class MusicClock
             return;
         }
 
-        RecentOffsets[_recentCount++ % Recent] = offset;
+        _recentOffsets[_recentCount++ % Recent] = offset;
         if (_recentCount < Recent) return;
-        Array.Copy(RecentOffsets, Scratch, Recent);
+        Array.Copy(_recentOffsets, Scratch, Recent);
         Array.Sort(Scratch);
         double error = Scratch[Recent / 2] - _target, size = Math.Abs(error);
         if (size > GiveUpAbove) { StopHold($"drift {error:0} ms at {audio / 1000.0:0.0} s"); return; }
@@ -146,7 +147,7 @@ internal static class MusicClock
             return;
         }
         if (size <= Deadband) return;
-        double step = Math.Sign(error) * Math.Min(size, SlewPerFrame);
+        var step = Math.Sign(error) * Math.Min(size, SlewPerFrame);
         Shift(step);
         _slewed += Math.Abs(step);
     }
@@ -156,7 +157,7 @@ internal static class MusicClock
         if (delta == 0) return;
         _startGap.SetValue(null, (float)_startGap.GetValue(null) - (float)delta);
         _curMsec.SetValue(null, NotesManager.GetCurrentMsec() - (float)delta);
-        for (int i = 0; i < Recent; i++) RecentOffsets[i] -= delta;
+        for (var i = 0; i < Recent; i++) _recentOffsets[i] -= delta;
     }
 
     private static void StopHold(string why)
@@ -192,10 +193,10 @@ internal static class MusicClock
                 foreach (var line in File.ReadAllLines(path, Encoding.UTF8))
                 {
                     if (line.StartsWith("songs=", StringComparison.Ordinal)
-                        && int.TryParse(line.Substring(6), NumberStyles.Integer, CultureInfo.InvariantCulture, out int songs))
+                        && int.TryParse(line.Substring(6), NumberStyles.Integer, CultureInfo.InvariantCulture, out var songs))
                         Songs = songs;
                     else if (line.StartsWith("mean=", StringComparison.Ordinal)
-                        && double.TryParse(line.Substring(5), NumberStyles.Float, CultureInfo.InvariantCulture, out double mean))
+                        && double.TryParse(line.Substring(5), NumberStyles.Float, CultureInfo.InvariantCulture, out var mean))
                         Mean = mean;
                 }
             }
@@ -213,7 +214,7 @@ internal static class MusicClock
                 Directory.CreateDirectory(Path.GetDirectoryName(_path));
                 File.WriteAllText(_path, $"songs={Songs}\nmean={Mean.ToString("0.000", CultureInfo.InvariantCulture)}", new UTF8Encoding(false));
             }
-            catch { }
+            catch (Exception ex) { MelonLogger.Warning($"[DualSide] MusicClock save failed: {ex.Message}"); }
         }
     }
 }

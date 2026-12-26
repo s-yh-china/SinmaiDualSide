@@ -1,7 +1,5 @@
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Text;
 using HarmonyLib;
@@ -19,6 +17,7 @@ using Type = System.Type;
 namespace SinmaiDualSide.Diagnostics;
 
 // Opt-in per-frame stall profiler (active only with Bench DLL, UserData/SinmaiDualSide/probe.enable, or SINMAI_DUALSIDE_PROBE=1).
+[SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class StallProbe
 {
     private const double ReportThresholdMs = 16.0;
@@ -40,9 +39,9 @@ internal static class StallProbe
         internal long ChildTicks;
     }
 
-    private static readonly List<string> Names = new();
+    private static readonly List<string> Names = [];
     private static readonly Dictionary<MethodBase, int> MethodIds = new();
-    private static Bucket[] _buckets = Array.Empty<Bucket>();
+    private static Bucket[] _buckets = [];
     private static readonly StackFrame[] Stack = new StackFrame[64];
     private static int _depth;
     private static long _rootTrackedTicks, _frameStartTicks;
@@ -51,37 +50,14 @@ internal static class StallProbe
 
     internal static void Install(HarmonyLib.Harmony h)
     {
-        bool benchPresent = File.Exists(Path.Combine(MelonEnvironment.ModsDirectory, "SinmaiDualSide.Bench.dll"));
-        bool flagPresent = File.Exists(Path.Combine(MelonEnvironment.UserDataDirectory, "SinmaiDualSide", "probe.enable"));
-        bool envEnabled = string.Equals(Environment.GetEnvironmentVariable("SINMAI_DUALSIDE_PROBE"), "1", StringComparison.Ordinal);
+        var benchPresent = File.Exists(Path.Combine(MelonEnvironment.ModsDirectory, "SinmaiDualSide.Bench.dll"));
+        var flagPresent = File.Exists(Path.Combine(MelonEnvironment.UserDataDirectory, "SinmaiDualSide", "probe.enable"));
+        var envEnabled = string.Equals(Environment.GetEnvironmentVariable("SINMAI_DUALSIDE_PROBE"), "1", StringComparison.Ordinal);
         if (!benchPresent && !flagPresent && !envEnabled) return;
         _active = true;
 
         var pre = new HarmonyMethod(typeof(StallProbe), nameof(Enter)) { priority = Priority.First };
         var fin = new HarmonyMethod(typeof(StallProbe), nameof(Exit)) { priority = Priority.Last };
-
-        void Watch(Type type, string name, Type[] args = null, string label = null)
-        {
-            if (type == null) return;
-            MethodInfo m = args != null ? AccessTools.Method(type, name, args) : AccessTools.Method(type, name);
-            if (m != null) WatchMethod(m, label ?? (type.Name + "." + name));
-        }
-
-        void WatchAll(Type type, string name, string label = null)
-        {
-            if (type == null) return;
-            foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
-                if (m.Name == name && !m.IsAbstract) WatchMethod(m, label ?? (type.Name + "." + name));
-        }
-
-        void WatchMethod(MethodBase m, string label)
-        {
-            if (MethodIds.ContainsKey(m)) return;
-            int id = Names.IndexOf(label);
-            if (id < 0) { id = Names.Count; Names.Add(label); }
-            MethodIds[m] = id;
-            h.Patch(m, prefix: pre, finalizer: fin);
-        }
 
         Watch(typeof(FadeProcess), nameof(FadeProcess.ProcessingProcess));
         Watch(typeof(ProcessBase), "CreateInstanceAndSetParent");
@@ -130,18 +106,42 @@ internal static class StallProbe
 
         _buckets = new Bucket[Names.Count];
         MelonLogger.Msg($"[Probe] Armed {MethodIds.Count} methods in {Names.Count} buckets");
+        return;
+
+        void Watch(Type type, string name, Type[] args = null, string label = null)
+        {
+            if (type == null) return;
+            var m = args != null ? AccessTools.Method(type, name, args) : AccessTools.Method(type, name);
+            if (m != null) WatchMethod(m, label ?? type.Name + "." + name);
+        }
+
+        void WatchAll(Type type, string name, string label = null)
+        {
+            if (type == null) return;
+            foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+                if (m.Name == name && !m.IsAbstract) WatchMethod(m, label ?? type.Name + "." + name);
+        }
+
+        void WatchMethod(MethodBase m, string label)
+        {
+            if (MethodIds.ContainsKey(m)) return;
+            var id = Names.IndexOf(label);
+            if (id < 0) { id = Names.Count; Names.Add(label); }
+            MethodIds[m] = id;
+            h.Patch(m, prefix: pre, finalizer: fin);
+        }
     }
 
     internal static void OnFrameBoundary()
     {
         if (!_active) return;
-        long now = Stopwatch.GetTimestamp();
+        var now = Stopwatch.GetTimestamp();
         int gc0 = GC.CollectionCount(0), gc2 = GC.CollectionCount(2);
 
         if (_frameStartTicks != 0 && DualSideRuntime.Seeded)
         {
-            double frameMs = (now - _frameStartTicks) * MsPerTick;
-            double rootMs = _rootTrackedTicks * MsPerTick;
+            var frameMs = (now - _frameStartTicks) * MsPerTick;
+            var rootMs = _rootTrackedTicks * MsPerTick;
             if (frameMs >= ReportThresholdMs && (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1) || rootMs >= ReportThresholdMs))
                 FlushReport(frameMs, rootMs, gc0 - _frameGc0, gc2 - _frameGc2);
         }
@@ -159,7 +159,7 @@ internal static class StallProbe
 
     private static void Enter(MethodBase __originalMethod, out int __state)
     {
-        if (!DualSideRuntime.Seeded || !MethodIds.TryGetValue(__originalMethod, out int id) || _depth >= Stack.Length)
+        if (!DualSideRuntime.Seeded || !MethodIds.TryGetValue(__originalMethod, out var id) || _depth >= Stack.Length)
         {
             __state = -1;
             return;
@@ -172,10 +172,10 @@ internal static class StallProbe
     private static void Exit(int __state)
     {
         if (__state < 0 || _depth <= __state) return;
-        long now = Stopwatch.GetTimestamp();
+        var now = Stopwatch.GetTimestamp();
         var frame = Stack[--_depth];
-        long elapsed = Math.Max(0, now - frame.StartTicks);
-        long self = Math.Max(0, elapsed - frame.ChildTicks);
+        var elapsed = Math.Max(0, now - frame.StartTicks);
+        var self = Math.Max(0, elapsed - frame.ChildTicks);
 
         ref var bucket = ref _buckets[frame.Id];
         bucket.Calls++;
@@ -189,16 +189,16 @@ internal static class StallProbe
     private static void FlushReport(double frameMs, double rootMs, int dGc0, int dGc2)
     {
         var items = new List<int>();
-        for (int i = 0; i < _buckets.Length; i++)
+        for (var i = 0; i < _buckets.Length; i++)
             if (_buckets[i].Calls > 0 && _buckets[i].TotalTicks * MsPerTick >= ItemMinMs) items.Add(i);
         items.Sort((a, b) => _buckets[b].TotalTicks.CompareTo(_buckets[a].TotalTicks));
 
-        double otherMs = Math.Max(0.0, frameMs - rootMs);
+        var otherMs = Math.Max(0.0, frameMs - rootMs);
         var sb = new StringBuilder();
-        string sideTag = _lastTriggerSide == 0 ? "1P" : _lastTriggerSide == 1 ? "2P" : "-";
+        var sideTag = _lastTriggerSide switch { 0 => "1P", 1 => "2P", _ => "-" };
         sb.Append($"[Probe] frame={frameMs:0.0}ms tracked={rootMs:0.0}ms unity/other={otherMs:0.0}ms gc=+{dGc0}/+{dGc2} active={sideTag} 1P={(SidePhase)_frameSideA} 2P={(SidePhase)_frameSideB}");
-        int shown = 0;
-        foreach (int id in items)
+        var shown = 0;
+        foreach (var id in items)
         {
             var b = _buckets[id];
             sb.Append($"\n  {Names[id]}: {b.TotalTicks * MsPerTick:0.0}ms (self {b.SelfTicks * MsPerTick:0.0}ms) x{b.Calls}");
