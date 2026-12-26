@@ -59,6 +59,7 @@ internal static class DualSide
         SideSound.Install(h);
         AsyncCueSheet.Install(h);
         NotesListCache.Install(h);
+        MusicListCache.Install(h);
         PreparedCards.Install(h);
         PreparedGamePool.Install(h);
         DeferredDestroy.Install(h);
@@ -251,6 +252,7 @@ internal static class DualSide
     }
 
     internal static bool InSong(int side) => SidePhaseTracker.PhaseOf(side) == SidePhase.Game && _noGc[side];
+    internal static bool IsHiddenContainer(Transform t) => t != null && (t == _hiddenA || t == _hiddenB);
 
     private static void TurnEnds(int __state) => Switch(__state);
 
@@ -397,11 +399,13 @@ internal static class DualSide
             _readerOwner = -1;
             Seeded = true;
             _restarts = 0;
+            PreparedGamePool.WarmPlayerParticles();
             EmptySeat(1);
             Tell(_boxA, ProcessType.CommonProcess, 20000);
             Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);
             Begin(true);
             NotesListCache.OnParted();
+            MusicListCache.OnParted();
             MelonLogger.Msg($"[DualSide] Parted at track {GameManager.MusicTrackNumber}");
         }
         catch (Exception ex)
@@ -533,6 +537,7 @@ internal static class DualSide
     {
         PreparedCards.ReportStats();
         PreparedGamePool.ReportStats();
+        MusicListCache.ReportStats();
         DeferredDestroy.Shutdown();
         AsyncCueSheet.Shutdown();
         Fold();

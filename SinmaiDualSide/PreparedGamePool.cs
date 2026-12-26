@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using MAI2.Util;
+using Manager;
 using MelonLoader;
 using Monitor;
 using Monitor.Game;
@@ -35,10 +37,16 @@ internal static class PreparedGamePool
     private static GameObject _canvasStaging;
     private static int _cursor;
     private static bool _gameNotesRegistered;
+    private static bool _spritesPreloaded;
+    private static FieldInfo _resultBgCanvasField;
+    private static FieldInfo _resultMainField;
     private static int _poolHits, _poolMisses, _monHits, _monMisses;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
+        _resultBgCanvasField = AccessTools.Field(typeof(ResultMonitor), "_backgroundCanvasObject");
+        _resultMainField = AccessTools.Field(typeof(MonitorBase), "Main");
+
         h.Patch(AccessTools.Method(typeof(GameCtrl), nameof(GameCtrl.CreateNotePool)),
             transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchNotePool)));
         h.Patch(AccessTools.Method(typeof(GameCtrl), nameof(GameCtrl.CreateNoteLuncher)),
@@ -49,6 +57,65 @@ internal static class PreparedGamePool
             transpiler: new HarmonyMethod(typeof(PreparedGamePool), nameof(PatchGameMonitorInit)));
         h.Patch(AccessTools.Method(typeof(ProcessBase), "CreateInstanceAndSetParent", new[] { typeof(GameObject), typeof(Transform) }),
             prefix: new HarmonyMethod(typeof(PreparedGamePool), nameof(BeforeCreateMonitor)));
+
+        var preloaderAwake = AccessTools.Method(typeof(GameSpritePreLoader), "Awake", Type.EmptyTypes);
+        if (preloaderAwake != null)
+        {
+            h.Patch(preloaderAwake,
+                prefix: new HarmonyMethod(typeof(PreparedGamePool), nameof(BeforeSpritePreLoaderAwake)),
+                postfix: new HarmonyMethod(typeof(PreparedGamePool), nameof(AfterSpritePreLoaderAwake)));
+        }
+
+        // Skip redundant UI/character instantiation on the hidden inactive ResultMonitor while split.
+        var skipInactive = new HarmonyMethod(typeof(PreparedGamePool), nameof(SkipInactiveResultMonitor));
+        foreach (string name in new[] { "InitRivalScore", "SetRivalScore", "SetStartData" })
+        {
+            var m = AccessTools.Method(typeof(ResultMonitor), name);
+            if (m != null) h.Patch(m, prefix: skipInactive);
+        }
+    }
+
+    private static bool BeforeSpritePreLoaderAwake(GameSpritePreLoader __instance)
+    {
+        if (!_spritesPreloaded) return true;
+        __instance.gameObject.SetActive(false);
+        return false;
+    }
+
+    private static void AfterSpritePreLoaderAwake()
+    {
+        if (_spritesPreloaded) return;
+        _spritesPreloaded = true;
+        foreach (string dir in new[] { "Process/Game/Sprites", "Textures/hy", "Textures/me" })
+        {
+            foreach (var tex in Resources.LoadAll<Texture2D>(dir))
+                if (tex != null) tex.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+        }
+    }
+
+    private static bool SkipInactiveResultMonitor(ResultMonitor __instance) =>
+        !DualSide.Seeded || __instance.IsActive();
+
+    internal static void WarmPlayerParticles()
+    {
+        if (GameParticleContainer.TouchEffect == null) GameParticleContainer.Initialize();
+        for (int p = 0; p < 2; p++)
+        {
+            var u = Singleton<UserDataManager>.Instance.GetUserData(p);
+            if (u == null || !u.IsEntry) continue;
+            int tap = (int)u.Option.TapDesign;
+            int hold = (int)u.Option.HoldDesign;
+            if (GameParticleContainer.TapEffect != null && tap >= 0 && tap < GameParticleContainer.TapEffect.Length)
+                Register(GameParticleContainer.TapEffect[tap], 84);
+            if (GameParticleContainer.TapExEffect != null && tap >= 0 && tap < GameParticleContainer.TapExEffect.Length)
+                Register(GameParticleContainer.TapExEffect[tap], 84);
+            if (GameParticleContainer.BreakEffect != null && tap >= 0 && tap < GameParticleContainer.BreakEffect.Length)
+                Register(GameParticleContainer.BreakEffect[tap], 84);
+            if (GameParticleContainer.HoldEffect != null && hold >= 0 && hold < GameParticleContainer.HoldEffect.Length)
+                Register(GameParticleContainer.HoldEffect[hold], 84);
+            if (GameParticleContainer.HoldReleaseEffect != null && hold >= 0 && hold < GameParticleContainer.HoldReleaseEffect.Length)
+                Register(GameParticleContainer.HoldReleaseEffect[hold], 84);
+        }
     }
 
     private static void EnsureStaging()
@@ -222,6 +289,12 @@ internal static class PreparedGamePool
         {
             if (entry.Ready.Dequeue() is GameObject go && go != null && go.transform.parent == _canvasStaging.transform)
             {
+                // For the hidden split seat on ResultMonitor, keep Main and background Canvas disabled before waking root.
+                if (DualSide.IsHiddenContainer(parent) && go.GetComponent<ResultMonitor>() is { } rm)
+                {
+                    if (_resultBgCanvasField?.GetValue(rm) is GameObject bg) bg.SetActive(false);
+                    if (_resultMainField?.GetValue(rm) is CanvasGroup main) main.gameObject.SetActive(false);
+                }
                 go.transform.SetParent(parent, false);
                 go.transform.localScale = Vector3.one;
                 go.transform.localRotation = Quaternion.identity;

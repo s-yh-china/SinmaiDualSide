@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using MelonLoader;
+using Monitor.MusicSelect.ChainList;
 using UI.DaisyChainList;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -20,10 +21,14 @@ internal static class PreparedCards
     private static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
 
     private static readonly Dictionary<int, Queue<ChainObject>> Slots = new();
+    private static readonly Dictionary<string, Queue<ChainObject>> SlotsByName = new(StringComparer.Ordinal);
     private static readonly List<ChainObject> DualTemplates = new();
+    private static readonly HashSet<string> LoggedMissNames = new(StringComparer.Ordinal);
     private static GameObject _staging;
     private static bool _enabled;
     private static FieldInfo _source, _decoration;
+    private static FieldInfo _chainObjectListField;
+    private static FieldInfo _menuObjectListField;
     private static int _dualTemplateCursor;
     private static int _hits, _misses;
 
@@ -31,18 +36,42 @@ internal static class PreparedCards
     {
         _source = AccessTools.Field(typeof(DaisyChainList), "_originalChainObject");
         _decoration = AccessTools.Field(typeof(DaisyChainList), "_originalSeparateChainObject");
+        _chainObjectListField = AccessTools.Field(typeof(DaisyChainList), "ChainObjectList");
+        _menuObjectListField = AccessTools.Field(typeof(MenuCardObject), "_menuObjectList");
         if (_source?.FieldType != typeof(ChainObject) || _decoration?.FieldType != typeof(SeparateBaseChainObject)) return;
         var site = AccessTools.DeclaredMethod(typeof(DaisyChainList), "Initialize", Type.EmptyTypes);
         if (site == null || site.ReturnType != typeof(void)) return;
         h.Patch(site, transpiler: new HarmonyMethod(typeof(PreparedCards), nameof(UseStandby)));
         h.Patch(AccessTools.Method(typeof(ChainObject), nameof(ChainObject.SetChainActive), new[] { typeof(bool) }),
             postfix: new HarmonyMethod(typeof(PreparedCards), nameof(EnsureActiveWhenShown)));
+        if (_chainObjectListField != null && _menuObjectListField != null)
+        {
+            h.Patch(AccessTools.Method(typeof(MenuChainList), nameof(MenuChainList.Deploy)),
+                prefix: new HarmonyMethod(typeof(PreparedCards), nameof(TrimInactiveMenuCards)));
+        }
     }
 
     private static void EnsureActiveWhenShown(ChainObject __instance, bool isActive)
     {
         if (isActive && __instance != null && !__instance.gameObject.activeSelf)
             __instance.gameObject.SetActive(true);
+    }
+
+    // Disables the 5 unused sub-pages on inactive MenuCardObjects before GetChain activates them, cutting 5/6 of UI wake cost.
+    private static void TrimInactiveMenuCards(MenuChainList __instance)
+    {
+        if (_chainObjectListField.GetValue(__instance) is not List<ChainObject> list) return;
+        int limit = Math.Min(6, list.Count);
+        for (int i = 0; i < limit; i++)
+        {
+            if (list[i] is not MenuCardObject card || card.gameObject.activeSelf) continue;
+            if (_menuObjectListField.GetValue(card) is not List<GameObject> pages) continue;
+            for (int j = 0; j < pages.Count; j++)
+            {
+                if (j != i && pages[j] != null && pages[j].activeSelf)
+                    pages[j].SetActive(false);
+            }
+        }
     }
 
     private static IEnumerable<CodeInstruction> UseStandby(IEnumerable<CodeInstruction> original)
@@ -76,18 +105,24 @@ internal static class PreparedCards
 
     private static ChainObject Take(ChainObject source, Transform target)
     {
-        if (_staging != null && source != null && target != null
-            && Slots.TryGetValue(source.GetInstanceID(), out var queue) && queue.Count != 0)
+        if (_staging != null && source != null && target != null)
         {
-            var item = queue.Dequeue();
-            if (item != null && item.transform.parent == _staging.transform)
+            if (!Slots.TryGetValue(source.GetInstanceID(), out var queue))
+                SlotsByName.TryGetValue(source.name, out queue);
+            while (queue != null && queue.Count != 0)
             {
-                item.transform.SetParent(target, false);
-                _hits++;
-                return item;
+                var item = queue.Dequeue();
+                if (item != null && item.transform.parent == _staging.transform)
+                {
+                    item.transform.SetParent(target, false);
+                    _hits++;
+                    return item;
+                }
             }
         }
         _misses++;
+        if (source != null && LoggedMissNames.Add(source.name))
+            MelonLogger.Msg($"[DualSide] PreparedCards miss template: {source.name} (scene={source.gameObject.scene.IsValid()})");
         return Object.Instantiate(source, target);
     }
 
@@ -97,9 +132,14 @@ internal static class PreparedCards
         DualTemplates.Clear();
         void AddTemplate(ChainObject src)
         {
-            if (src == null || src.gameObject.scene.IsValid() || src.transform.IsChildOf(prefab.transform)) return;
+            if (src == null || src.gameObject.scene.IsValid()) return;
             int id = src.GetInstanceID();
-            if (!Slots.ContainsKey(id)) Slots.Add(id, new Queue<ChainObject>(PerTemplateCap));
+            if (!Slots.TryGetValue(id, out var q))
+            {
+                q = new Queue<ChainObject>(PerTemplateCap);
+                Slots.Add(id, q);
+                if (!SlotsByName.ContainsKey(src.name)) SlotsByName.Add(src.name, q);
+            }
             if (!DualTemplates.Contains(src)) DualTemplates.Add(src);
         }
         foreach (var list in prefab.GetComponentsInChildren<DaisyChainList>(true))

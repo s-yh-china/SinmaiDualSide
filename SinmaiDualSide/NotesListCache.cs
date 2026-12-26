@@ -56,7 +56,7 @@ internal static class NotesListCache
         if (side is 0 or 1) _lastPlayedMusicId = GameManager.SelectMusicID[side];
     }
 
-    private static string BuildSnapshot(int side)
+    internal static string BuildSnapshot(int side)
     {
         var u = Singleton<UserDataManager>.Instance.GetUserData(side);
         if (u == null || !u.IsEntry) return null;
