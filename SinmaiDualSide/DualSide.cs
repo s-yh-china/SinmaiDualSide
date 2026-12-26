@@ -18,6 +18,7 @@ using UnityEngine.Playables;
 using UnityEngine.Scripting;
 using Credit = Manager.Credit;
 using Object = UnityEngine.Object;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using Type = System.Type;
 
 namespace SinmaiDualSide;
@@ -27,6 +28,9 @@ internal static class DualSide
 {
     private const int MaxRestarts = 3;
     private const long HeldGarbageLimit = 1500L << 20;
+    private static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
+    private static long _frameStartTicks;
+    private static bool _ranBFirst;
 
     internal static bool Enabled { get; private set; }
     internal static bool Seeded { get; private set; }
@@ -255,7 +259,21 @@ internal static class DualSide
     private static void TurnBegins(ProcessManager __instance, MethodBase __originalMethod, out int __state)
     {
         bool b = ReferenceEquals(__instance, _flowB);
-        if (!b && __originalMethod.Name == nameof(ProcessManager.Update)) StallProbe.OnFrameBoundary();
+        if (!b && __originalMethod.Name == nameof(ProcessManager.Update))
+        {
+            _frameStartTicks = Stopwatch.GetTimestamp();
+            StallProbe.OnFrameBoundary();
+            // When only 2P is playing a song, run 2P before 1P so 1P UI/page work never shifts 2P's NotesManager.UpdateTimer().
+            if (Seeded && _flowB != null && InSong(1) && !InSong(0))
+            {
+                _ranBFirst = true;
+                _flowB.Update();
+            }
+            else
+            {
+                _ranBFirst = false;
+            }
+        }
         __state = Switch(b ? 1 : 0);
     }
 
@@ -303,6 +321,15 @@ internal static class DualSide
     {
         Switch(__state);
         if (_boxA == null || ReferenceEquals(__instance, _flowB)) return;
+        bool ranBFirst = _ranBFirst;
+        _ranBFirst = false;
+        if (Seeded)
+        {
+            Hitches.Frame(Time.unscaledDeltaTime * 1000f);
+            if (!ranBFirst) _flowB.Update();
+            if (_failed) Restart();
+        }
+        Choice();
         if (!InSong(0) && !InSong(1))
         {
             FlushPendingCleanup();
@@ -310,16 +337,11 @@ internal static class DualSide
             PreparedCards.StepDualPool();
             PreparedGamePool.StepWarmup(inSong: false);
         }
-        else
+        else if ((Stopwatch.GetTimestamp() - _frameStartTicks) * MsPerTick < 4.0)
         {
-            // Keep note/particle pools gently topped up on fast frames so back-to-back songs never run dry.
+            // Only top up note/particle pools after both sides finish judging and only on calm frames (<4ms spent).
             PreparedGamePool.StepWarmup(inSong: true);
         }
-        if (!Seeded) { Choice(); return; }
-        Hitches.Frame(Time.unscaledDeltaTime * 1000f);
-        _flowB.Update();
-        if (_failed) Restart();
-        Choice();
     }
 
     private static void Choice()
