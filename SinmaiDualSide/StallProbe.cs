@@ -92,6 +92,12 @@ internal static class StallProbe
         Watch(typeof(MusicSelectProcess), "OnRelease");
         Watch(typeof(MusicSelectProcess), "OnSortChange");
         Watch(typeof(MusicSelectProcess), "CategoryTabSort");
+        Watch(typeof(MusicSelectProcess), "InputGenreSelectData");
+        Watch(typeof(MusicSelectProcess), "UpdateRivalName");
+        Watch(typeof(MusicSelectMonitor), "SetData");
+        Watch(typeof(MusicSelectMonitor), "SetOptionSummary");
+        Watch(typeof(MusicSelectMonitor), "SetTicketData");
+        Watch(typeof(MusicSelectMonitor), "SetSeasonPointRankingInfo");
         Watch(typeof(NotesListManager), "CreateScore");
         Watch(typeof(MusicSelectMonitor), "Initialize");
         Watch(typeof(MusicSelectMonitor), "OnStartMusicSelect");
@@ -127,6 +133,7 @@ internal static class StallProbe
         Watch(typeof(ResultProcess), "OnRelease");
         Watch(typeof(ResultMonitor), "Initialize");
         Watch(typeof(ResultMonitor), "SetStartData");
+        Watch(typeof(ResultMonitor), "TimelineInterpretation");
         Watch(typeof(ResultTimelineManager), "Initialize");
 
         Watch(typeof(NextTrackProcess), "OnStart");

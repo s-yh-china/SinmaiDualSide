@@ -63,6 +63,7 @@ internal static class DualSide
         ResourceCache.Install(h);
         PreparedCards.Install(h);
         PreparedGamePool.Install(h);
+        StagedStart.Install(h);
         DeferredDestroy.Install(h);
         MusicClock.Install(h);
         SideChoice.Install(h);
@@ -151,7 +152,8 @@ internal static class DualSide
                     }
                     else if (path.EndsWith("TrackStartProcess", StringComparison.Ordinal)
                         || path.EndsWith("GameProcess", StringComparison.Ordinal)
-                        || path.EndsWith("ResultProcess", StringComparison.Ordinal))
+                        || path.EndsWith("ResultProcess", StringComparison.Ordinal)
+                        || path.EndsWith("NextTrackProcess", StringComparison.Ordinal))
                     {
                         PreparedGamePool.RegisterMonitorPrefab(go, 4);
                     }
@@ -540,6 +542,7 @@ internal static class DualSide
         PreparedCards.ReportStats();
         PreparedGamePool.ReportStats();
         MusicListCache.ReportStats();
+        StagedStart.ReportStats();
         DeferredDestroy.Shutdown();
         AsyncCueSheet.Shutdown();
         Fold();

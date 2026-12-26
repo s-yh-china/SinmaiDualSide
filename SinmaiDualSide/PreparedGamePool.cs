@@ -319,8 +319,13 @@ internal static class PreparedGamePool
         return null;
     }
 
-    private static bool BeforeCreateMonitor(GameObject prefs, Transform parent, ref GameObject __result)
+    private static bool BeforeCreateMonitor(ProcessBase __instance, GameObject prefs, Transform parent, ref GameObject __result)
     {
+        if (StagedStart.TryTakePreMonitor(__instance, out var preMon))
+        {
+            __result = preMon;
+            return false;
+        }
         if (prefs == null || parent == null || _canvasStaging == null) return true;
         if (!Entries.TryGetValue(prefs.GetInstanceID(), out var entry) || !entry.IsMonitor || entry.Ready.Count == 0)
         {
@@ -383,8 +388,12 @@ internal static class PreparedGamePool
     public static T TakeInactive<T>(T original, Transform parent) where T : Object =>
         TakeCore(original, parent, activate: false);
 
-    public static T TakeActive<T>(T original, Transform parent) where T : Object =>
-        TakeCore(original, parent, activate: true);
+    public static T TakeActive<T>(T original, Transform parent) where T : Object
+    {
+        if (typeof(T) == typeof(GameObject) && StagedStart.TryTakePrebuiltGameCtrl(parent, out var preCtrl))
+            return (T)(Object)preCtrl;
+        return TakeCore(original, parent, activate: true);
+    }
 
     public static T TakeLauncher<T>(T original, Transform parent) where T : Object
     {
