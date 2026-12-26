@@ -225,7 +225,8 @@ internal static class DualSideRuntime
             _state.HandOver();
             moved = true;
             SideSound.Split(true);
-            if (WebCamManager.IsPlaying()) WebCamManager.Stop();
+            try { if (WebCamManager.IsPlaying()) WebCamManager.Stop(); }
+            catch (Exception ex) { MelonLogger.Warning($"[DualSide] Stop webcam skipped: {ex.Message}"); }
             SideReader.Reset();
             Seeded = true;
             _restarts = 0;
@@ -403,6 +404,7 @@ internal static class DualSideRuntime
         _boxA?.RightMonitor = _right;
         if (_hiddenA != null) for (var i = _hiddenA.childCount - 1; i >= 0; i--) _hiddenA.GetChild(i).SetParent(_right, false);
         foreach (var spot in new[] { _hiddenA, _hiddenB }) if (spot != null) Object.Destroy(spot.gameObject);
+        _hiddenA = _hiddenB = _cover = null;
     }
 
     private static void ServeB()

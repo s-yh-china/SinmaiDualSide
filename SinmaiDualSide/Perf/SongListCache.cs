@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using DB;
 using HarmonyLib;
 using MAI2.Util;
 using Manager;
@@ -20,7 +21,7 @@ internal static class SongListCache
     {
         internal object Result;
         internal List<string> CategoryNames;
-        internal bool IsLevel, IsRank, IsVersion;
+        internal bool IsLevel, IsRank, IsVersion, IsScoreSort;
     }
 
     private static readonly string[] CachedFieldNames =
@@ -48,8 +49,9 @@ internal static class SongListCache
     private static FieldInfo[] _cachedFields;
     private static FieldInfo _connectListField, _favListField, _rateListField, _utage1PField, _utage2PField;
     private static FieldInfo _catSortField, _musicSortField, _playStatusField, _combineMusicDataListField, _combineMaiListField;
-    private static PropertyInfo _catNameListProp, _isLevelProp, _isRankProp, _isVersionProp;
-    private static MethodInfo _setConnectData;
+    private static FieldInfo _subSeqField, _extraCatCountField;
+    private static PropertyInfo _catNameListProp, _isLevelProp, _isRankProp, _isVersionProp, _isScoreSortProp;
+    private static MethodInfo _setConnectData, _isMaiListMethod;
 
     [PerSide(Credit = true)] private static string _notesKey;
     [PerSide(Credit = true)] private static int _lastPlayedMusicId;
@@ -96,11 +98,15 @@ internal static class SongListCache
         _playStatusField = AccessTools.Field(t, "_playStatusSetting");
         _combineMusicDataListField = AccessTools.Field(t, "_combineMusicDataList");
         _combineMaiListField = AccessTools.Field(t, "_combineMaiListDataList");
+        _subSeqField = AccessTools.Field(t, "_currentPlayerSubSequence");
+        _extraCatCountField = AccessTools.Field(t, "_currentExtraCategoryCount");
         _catNameListProp = AccessTools.Property(t, "CategoryNameList");
         _isLevelProp = AccessTools.Property(t, "IsLevelCategory");
         _isRankProp = AccessTools.Property(t, "IsRankCategory");
         _isVersionProp = AccessTools.Property(t, "IsVersionCategory");
+        _isScoreSortProp = AccessTools.Property(t, "IsScoreSort");
         _setConnectData = AccessTools.Method(t, "SetConnectData", Type.EmptyTypes);
+        _isMaiListMethod = AccessTools.Method(t, "IsMaiList", Type.EmptyTypes);
 
         var reg = AccessTools.Method(t, "registerMusic");
         if (reg != null && _connectListField != null)
@@ -295,7 +301,17 @@ internal static class SongListCache
     private static string BuildSortKey(MusicSelectProcess proc, int side, int player)
     {
         var baseKey = BuildListKey(proc, side);
-        return baseKey == null ? null : $"{baseKey}|{player}|{_catSortField?.GetValue(proc)}|{_musicSortField?.GetValue(proc)}|{_playStatusField?.GetValue(proc)}";
+        if (baseKey == null) return null;
+        var cat = (SortTabID)(_catSortField?.GetValue(proc) ?? SortTabID.Genre);
+        var mus = (SortMusicID)(_musicSortField?.GetValue(proc) ?? SortMusicID.ID);
+        var ps = _playStatusField?.GetValue(proc);
+        var diff = proc.CurrentDifficulty != null && player >= 0 && player < proc.CurrentDifficulty.Length
+            ? (int)proc.CurrentDifficulty[player]
+            : -1;
+        var scoreTrack = cat == SortTabID.Rank || mus is SortMusicID.Rank or SortMusicID.ApFc or SortMusicID.Sync or SortMusicID.DxScore
+            ? GameManager.MusicTrackNumber
+            : 0u;
+        return $"{baseKey}|{player}|{cat}|{mus}|{ps}|{(int)proc.ScoreType}|{diff}|{scoreTrack}";
     }
 
     private static bool BeforeCategoryTabSort(MusicSelectProcess __instance, int player, ref object __result)
@@ -305,6 +321,7 @@ internal static class SongListCache
         if (key == null || !_sortCache.TryGetValue(key, out var entry) || entry?.Result == null) { _sortMisses++; return true; }
         try
         {
+            var wasMaiList = _isMaiListMethod != null && (bool)_isMaiListMethod.Invoke(__instance, null);
             if (_combineMusicDataListField?.GetValue(__instance) is List<ReadOnlyCollection<MusicSelectProcess.CombineMusicSelectData>> combineList
                 && _combineMaiListField?.GetValue(__instance) is IList<MusicSelectProcess.CombineMusicSelectData> maiList)
             {
@@ -315,10 +332,17 @@ internal static class SongListCache
             {
                 names.Clear();
                 if (entry.CategoryNames != null) names.AddRange(entry.CategoryNames);
+                if (wasMaiList && _extraCatCountField != null
+                    && (_subSeqField?.GetValue(__instance) is not MusicSelectProcess.SubSequence[] subSeqs
+                        || player < 0 || player >= subSeqs.Length || subSeqs[player] != MusicSelectProcess.SubSequence.Genre))
+                {
+                    __instance.CurrentCategorySelect = (int)_extraCatCountField.GetValue(__instance);
+                }
             }
             _isLevelProp?.SetValue(__instance, entry.IsLevel, null);
             _isRankProp?.SetValue(__instance, entry.IsRank, null);
             _isVersionProp?.SetValue(__instance, entry.IsVersion, null);
+            _isScoreSortProp?.SetValue(__instance, entry.IsScoreSort, null);
             __result = entry.Result;
             _sortHits++;
             return false;
@@ -344,7 +368,8 @@ internal static class SongListCache
             CategoryNames = names != null ? [.. names] : null,
             IsLevel = _isLevelProp != null && (bool)_isLevelProp.GetValue(__instance, null),
             IsRank = _isRankProp != null && (bool)_isRankProp.GetValue(__instance, null),
-            IsVersion = _isVersionProp != null && (bool)_isVersionProp.GetValue(__instance, null)
+            IsVersion = _isVersionProp != null && (bool)_isVersionProp.GetValue(__instance, null),
+            IsScoreSort = _isScoreSortProp != null && (bool)_isScoreSortProp.GetValue(__instance, null)
         };
     }
 

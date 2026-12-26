@@ -117,9 +117,12 @@ internal static class StagedStart
     {
         foreach (var job in ActiveJobs.Values) CleanupJob(job);
         ActiveJobs.Clear();
-        ReadyToStart.Clear();
+        foreach (var q in PreMonitors.Values)
+            while (q.Count > 0) DestroyIfAlive(q.Dequeue());
         PreMonitors.Clear();
+        foreach (var go in PreGameCtrls.Values) DestroyIfAlive(go);
         PreGameCtrls.Clear();
+        ReadyToStart.Clear();
         DoneTrackStartInit.Clear();
         DoneResultInit.Clear();
         DoneMsSetData.Clear();
@@ -370,9 +373,28 @@ internal static class StagedStart
 
     private static void CleanupJob(Job job)
     {
-        if (job?.Control?.Process == null) return;
-        PreMonitors.Remove(job.Control.Process);
-        ReadyToStart.Remove(job.Control.Process);
+        var proc = job?.Control?.Process;
+        if (proc == null) return;
+        if (PreMonitors.TryGetValue(proc, out var q))
+        {
+            PreMonitors.Remove(proc);
+            while (q.Count > 0)
+            {
+                var go = q.Dequeue();
+                if (go != null && PreGameCtrls.TryGetValue(go.transform, out var ctrl))
+                {
+                    PreGameCtrls.Remove(go.transform);
+                    DestroyIfAlive(ctrl);
+                }
+                DestroyIfAlive(go);
+            }
+        }
+        ReadyToStart.Remove(proc);
+    }
+
+    private static void DestroyIfAlive(GameObject go)
+    {
+        if (go != null) Object.Destroy(go);
     }
 
     private static GameObject InvokeCreateMonitor(ProcessBase proc, GameObject prefab, Transform parent) =>

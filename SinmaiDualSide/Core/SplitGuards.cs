@@ -28,6 +28,8 @@ internal static class SplitGuards
             prefix: Hook(nameof(SuppressAppealWhileBothActive)));
         h.Patch(AccessTools.Method(typeof(FadeProcess), "OnLateUpdate", Type.EmptyTypes),
             prefix: Hook(nameof(HoldPartFadeUntilBReady)));
+        h.Patch(AccessTools.Method(typeof(FadeProcess), "OnRelease", Type.EmptyTypes),
+            postfix: Hook(nameof(OnFadeRelease)));
 
         var customMatRemoveAll = AccessTools.Method(AccessTools.TypeByName("CustomMaterial"), "RemoveAll", Type.EmptyTypes);
         if (customMatRemoveAll != null)
@@ -97,5 +99,10 @@ internal static class SplitGuards
         }
         if (_fadeStateField != null && Convert.ToInt32(_fadeStateField.GetValue(__instance)) == 2)
             _fadeCounterField?.SetValue(__instance, 0);
+    }
+
+    private static void OnFadeRelease(FadeProcess __instance)
+    {
+        if (ReferenceEquals(__instance, _partFade)) _partFade = null;
     }
 }
