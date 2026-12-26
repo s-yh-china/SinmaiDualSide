@@ -64,6 +64,7 @@ internal static class DualSide
         PreparedCards.Install(h);
         PreparedGamePool.Install(h);
         StagedStart.Install(h);
+        ProgressiveDeploy.Install(h);
         DeferredDestroy.Install(h);
         MusicClock.Install(h);
         SideChoice.Install(h);
@@ -131,6 +132,8 @@ internal static class DualSide
             "Process/Game/GameProcess",
             "Process/Result/ResultProcess",
             "Process/NextTrack/NextTrackProcess",
+            "Process/ChangeScreen/Prefabs/ChangeScreen_01",
+            "Process/ChangeScreen/Prefabs/Sub_ChangeScreen",
         };
         GameObject musicSelectPrefab = null;
         foreach (string path in prefabs)
@@ -150,10 +153,7 @@ internal static class DualSide
                         musicSelectPrefab = go;
                         PreparedGamePool.RegisterMonitorPrefab(go, 4);
                     }
-                    else if (path.EndsWith("TrackStartProcess", StringComparison.Ordinal)
-                        || path.EndsWith("GameProcess", StringComparison.Ordinal)
-                        || path.EndsWith("ResultProcess", StringComparison.Ordinal)
-                        || path.EndsWith("NextTrackProcess", StringComparison.Ordinal))
+                    else
                     {
                         PreparedGamePool.RegisterMonitorPrefab(go, 4);
                     }
@@ -543,6 +543,7 @@ internal static class DualSide
         PreparedGamePool.ReportStats();
         MusicListCache.ReportStats();
         StagedStart.ReportStats();
+        ProgressiveDeploy.ReportStats();
         DeferredDestroy.Shutdown();
         AsyncCueSheet.Shutdown();
         Fold();

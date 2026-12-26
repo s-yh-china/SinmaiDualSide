@@ -337,8 +337,8 @@ internal static class PreparedGamePool
         {
             if (entry.Ready.Dequeue() is GameObject go && go != null && go.transform.parent == _canvasStaging.transform)
             {
-                // For the hidden split seat on ResultMonitor, keep Main and background Canvas disabled before waking root.
-                if (DualSide.IsHiddenContainer(parent) && go.GetComponent<ResultMonitor>() is { } rm)
+                // Keep Main and background Canvas disabled before waking root on hidden seats or staged ResultMonitor wakes.
+                if ((DualSide.IsHiddenContainer(parent) || StagedStart.DeferResultMonitorSubtrees) && go.GetComponent<ResultMonitor>() is { } rm)
                 {
                     if (_resultBgCanvasField?.GetValue(rm) is GameObject bg) bg.SetActive(false);
                     if (_resultMainField?.GetValue(rm) is CanvasGroup main) main.gameObject.SetActive(false);

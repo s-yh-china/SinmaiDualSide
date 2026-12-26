@@ -131,10 +131,14 @@ internal static class StallProbe
 
         Watch(typeof(ResultProcess), "OnStart");
         Watch(typeof(ResultProcess), "OnRelease");
+        Watch(typeof(ResultProcess), "SetPlayResultParam");
         Watch(typeof(ResultMonitor), "Initialize");
         Watch(typeof(ResultMonitor), "SetStartData");
+        Watch(typeof(ResultMonitor), "SetScoreData");
+        Watch(typeof(ResultMonitor), "SetRivalScore");
         Watch(typeof(ResultMonitor), "TimelineInterpretation");
         Watch(typeof(ResultTimelineManager), "Initialize");
+        Watch(typeof(UserData), "UpdateUserRate");
 
         Watch(typeof(NextTrackProcess), "OnStart");
         Watch(typeof(NextTrackProcess), "OnRelease");

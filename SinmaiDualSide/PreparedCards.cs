@@ -28,7 +28,8 @@ internal static class PreparedCards
     private static GameObject _staging;
     private static bool _enabled;
     private static FieldInfo _source, _decoration;
-    private static FieldInfo _chainObjectListField;
+    private static FieldInfo _viewTransformField, _spotArrayField, _animSpotArrayField, _scrollCardField;
+    private static FieldInfo _chainObjectListField, _separateObjectListField;
     private static FieldInfo _menuObjectListField;
     private static FieldInfo _monMusicListField, _monMenuListField, _monGenreListField;
     private static int _dualTemplateCursor;
@@ -38,7 +39,12 @@ internal static class PreparedCards
     {
         _source = AccessTools.Field(typeof(DaisyChainList), "_originalChainObject");
         _decoration = AccessTools.Field(typeof(DaisyChainList), "_originalSeparateChainObject");
+        _viewTransformField = AccessTools.Field(typeof(DaisyChainList), "_viewTransform");
+        _spotArrayField = AccessTools.Field(typeof(DaisyChainList), "SpotArray");
+        _animSpotArrayField = AccessTools.Field(typeof(DaisyChainList), "AnimationSpotArray");
+        _scrollCardField = AccessTools.Field(typeof(DaisyChainList), "ScrollChainCard");
         _chainObjectListField = AccessTools.Field(typeof(DaisyChainList), "ChainObjectList");
+        _separateObjectListField = AccessTools.Field(typeof(DaisyChainList), "SeparateObjectList");
         _menuObjectListField = AccessTools.Field(typeof(MenuCardObject), "_menuObjectList");
         _monMusicListField = AccessTools.Field(typeof(MusicSelectMonitor), "_musicChainList");
         _monMenuListField = AccessTools.Field(typeof(MusicSelectMonitor), "_menuChainList");
@@ -76,9 +82,62 @@ internal static class PreparedCards
 
     private static bool SkipAlreadyInitializedList(DaisyChainList __instance)
     {
-        if (_chainObjectListField?.GetValue(__instance) is List<ChainObject> list && list.Count > 0)
+        if (_scrollCardField?.GetValue(__instance) != null
+            && _chainObjectListField?.GetValue(__instance) is List<ChainObject> list && list.Count >= 11)
             return false;
         return true;
+    }
+
+    // Builds DaisyChainList standby cards incrementally so StagedStart can spread 11 cards across 2 frames.
+    internal static bool InitChainStep(DaisyChainList list, int countPerStep)
+    {
+        if (list == null || _chainObjectListField?.GetValue(list) is not List<ChainObject> cards) return true;
+        if (_scrollCardField?.GetValue(list) != null && cards.Count >= 11) return true;
+
+        if (_spotArrayField?.GetValue(list) == null)
+        {
+            _spotArrayField?.SetValue(list, new ChainObject[11]);
+            _animSpotArrayField?.SetValue(list, new ChainObject[5]);
+        }
+
+        var view = _viewTransformField?.GetValue(list) as Transform;
+        var src = _source?.GetValue(list) as ChainObject;
+        var sepSrc = _decoration?.GetValue(list) as SeparateBaseChainObject;
+        var sepList = _separateObjectListField?.GetValue(list) as List<SeparateBaseChainObject>;
+        if (view == null || src == null)
+        {
+            list.Initialize();
+            return true;
+        }
+
+        int done = 0;
+        while (cards.Count < 11 && done < countPerStep)
+        {
+            int idx = cards.Count;
+            var card = Take(src, view);
+            card.name = card.name.Replace("(Clone)", idx.ToString("00"));
+            card.SetChainActive(false);
+            cards.Add(card);
+            if (sepSrc != null && sepList != null)
+            {
+                var sep = TakeDecoration(sepSrc, view);
+                sep.name = sep.name.Replace("(Clone)", "_" + list.gameObject.name + "_" + idx.ToString("00"));
+                sep.SetChainActive(false);
+                sepList.Add(sep);
+            }
+            done++;
+        }
+
+        if (cards.Count >= 11 && _scrollCardField?.GetValue(list) == null)
+        {
+            var scroll = Take(src, view);
+            scroll.name = src.name + "_ScrollCard";
+            scroll.ResetChain();
+            scroll.SetChainActive(false);
+            _scrollCardField?.SetValue(list, scroll);
+            return true;
+        }
+        return cards.Count >= 11;
     }
 
     // Progressively activates 1 hidden standby card per frame while browsing Genre/Music so first Deploy never stalls.
