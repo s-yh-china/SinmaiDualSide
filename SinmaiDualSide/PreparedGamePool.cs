@@ -233,23 +233,23 @@ internal static class PreparedGamePool
         Register(GameNotePrefabContainer.TouchReserve, 66);
         Register(GameNotePrefabContainer.TrackSkip, 2);
 
-        // Note pool prefabs (1.5-2 songs worth of standby capacity).
-        Register(GameNotePrefabContainer.Tap, 128);
-        Register(GameNotePrefabContainer.Hold, 128);
-        Register(GameNotePrefabContainer.BreakHold, 128);
-        Register(GameNotePrefabContainer.Star, 128);
-        Register(GameNotePrefabContainer.BreakStar, 128);
-        Register(GameNotePrefabContainer.Break, 128);
-        Register(GameNotePrefabContainer.TouchTapB, 128);
-        Register(GameNotePrefabContainer.TouchHoldC, 144);
-        Register(GameNotePrefabContainer.TouchTapC, 16);
-        Register(GameNotePrefabContainer.Slide, 48);
-        Register(GameNotePrefabContainer.SlideFan, 8);
-        Register(GameNotePrefabContainer.SlideJudge, 32);
-        Register(GameNotePrefabContainer.Guide, 256);
-        Register(GameNotePrefabContainer.BarGuide, 24);
-        Register(GameNotePrefabContainer.Arrow, 1280);
-        Register(GameNotePrefabContainer.BreakArrow, 1280);
+        // Note pool prefabs (sized to cover AquaMai ExtendNotesPool +128 per note type across 2 songs).
+        Register(GameNotePrefabContainer.Tap, 384);
+        Register(GameNotePrefabContainer.Hold, 384);
+        Register(GameNotePrefabContainer.BreakHold, 384);
+        Register(GameNotePrefabContainer.Star, 384);
+        Register(GameNotePrefabContainer.BreakStar, 384);
+        Register(GameNotePrefabContainer.Break, 384);
+        Register(GameNotePrefabContainer.TouchTapB, 384);
+        Register(GameNotePrefabContainer.TouchHoldC, 384);
+        Register(GameNotePrefabContainer.TouchTapC, 256);
+        Register(GameNotePrefabContainer.Slide, 256);
+        Register(GameNotePrefabContainer.SlideFan, 144);
+        Register(GameNotePrefabContainer.SlideJudge, 256);
+        Register(GameNotePrefabContainer.Guide, 512);
+        Register(GameNotePrefabContainer.BarGuide, 256);
+        Register(GameNotePrefabContainer.Arrow, 1600);
+        Register(GameNotePrefabContainer.BreakArrow, 1600);
 
         // Particle prefabs instantiated 41x7=287 times inside TouchEffect.SetUpParticle.
         if (GameParticleContainer.TouchEffect == null) GameParticleContainer.Initialize();

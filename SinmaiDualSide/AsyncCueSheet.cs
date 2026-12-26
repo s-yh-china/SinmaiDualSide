@@ -72,6 +72,18 @@ internal static class AsyncCueSheet
         MelonLogger.Msg("[DualSide] AsyncCueSheet active (CriAtomExAcbLoader)");
     }
 
+    internal static void ResetCache()
+    {
+        foreach (var slot in Slots.Values)
+            slot.LoadedPath = null;
+    }
+
+    internal static string DescribeSlot(int acbId)
+    {
+        if (!Slots.TryGetValue(acbId, out var s)) return "none";
+        return $"loading={s.Loading} pending={s.HasPendingPlay} loaded={s.LoadedPath ?? "null"} loadingPath={s.LoadingPath ?? "null"}";
+    }
+
     internal static void Shutdown()
     {
         MelonLogger.Msg($"[DualSide] AsyncCueSheet stats: complete={_asyncComplete} cacheHits={_cacheHits} deferredPlays={_deferredPlays} errors={_asyncError}");

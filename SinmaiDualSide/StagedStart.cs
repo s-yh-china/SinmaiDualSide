@@ -35,6 +35,8 @@ internal static class StagedStart
     private static readonly FieldInfo GameSeqField = AccessTools.Field(typeof(GameProcess), "_sequence");
     private static readonly FieldInfo GameMovieField = AccessTools.Field(typeof(GameProcess), "_gameMovie");
     private static readonly FieldInfo GameMonitorsField = AccessTools.Field(typeof(GameProcess), "_monitors");
+    private static readonly FieldInfo SoundPlayersField = AccessTools.Field(typeof(SoundCtrl), "_players");
+    private static readonly FieldInfo SoundAcbsField = AccessTools.Field(typeof(SoundCtrl), "_acbs");
 
     private static readonly FieldInfo ResultBgCanvasField = AccessTools.Field(typeof(ResultMonitor), "_backgroundCanvasObject");
     private static readonly FieldInfo ResultMainField = AccessTools.Field(typeof(MonitorBase), "Main");
@@ -212,7 +214,41 @@ internal static class StagedStart
         bool m1 = mons != null && mons.Length > 1 && mons[1] != null && mons[1].IsReady();
         int side = DualSide.Current;
         int song = side is 0 or 1 ? GameManager.SelectMusicID[side] : GameManager.SelectMusicID[0];
-        MelonLogger.Warning($"[DualSide] GameProcess Init stuck >3s: side={side + 1}P song={song} musicPrep={musicPrep} moviePrep={moviePrep} mon0Ready={m0} mon1Ready={m1}");
+        string soundDiag = DescribeSoundState(side);
+        MelonLogger.Warning($"[DualSide] GameProcess Init stuck >3s: side={side + 1}P song={song} musicPrep={musicPrep} moviePrep={moviePrep} mon0Ready={m0} mon1Ready={m1} {soundDiag}");
+
+        if (!musicPrep && moviePrep && song > 0)
+        {
+            var music = Singleton<DataManager>.Instance.GetMusic(song);
+            if (music != null)
+            {
+                MelonLogger.Warning($"[DualSide] Retrying SoundManager.MusicPrepare({music.cueName.id}) for {side + 1}P");
+                SoundManager.MusicPrepare(music.cueName.id);
+            }
+        }
+    }
+
+    private static string DescribeSoundState(int side)
+    {
+        try
+        {
+            var ctrl = Singleton<SoundCtrl>.Instance;
+            int playerId = side == 1 ? (int)SoundManager.PlayerID.SystemEnd : (int)SoundManager.PlayerID.Music;
+            int acbId = side == 1 ? (int)SoundManager.AcbID.Max : (int)SoundManager.AcbID.Music;
+            var players = SoundPlayersField?.GetValue(ctrl) as System.Collections.IDictionary;
+            var acbs = SoundAcbsField?.GetValue(ctrl) as System.Collections.IDictionary;
+            string pStatus = "missing";
+            if (players != null && players.Contains(playerId))
+            {
+                var pObj = players[playerId];
+                var pField = AccessTools.Field(pObj.GetType(), "Player");
+                var cri = pField?.GetValue(pObj) as CriAtomExPlayer;
+                pStatus = cri != null ? cri.GetStatus().ToString() : "nullCri";
+            }
+            bool hasAcb = acbs != null && acbs.Contains(acbId);
+            return $"pid={playerId} pStatus={pStatus} acbId={acbId} hasAcb={hasAcb} slot=[{AsyncCueSheet.DescribeSlot(acbId)}]";
+        }
+        catch (Exception ex) { return $"diagErr={ex.Message}"; }
     }
 
     private static void ClearGameInitWatch(GameProcess __instance)

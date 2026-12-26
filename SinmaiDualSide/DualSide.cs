@@ -110,10 +110,16 @@ internal static class DualSide
             prefix: Hook(nameof(BeforeUnloadUnusedAndGC)), postfix: Hook(nameof(AfterUnloadUnusedAndGC)));
         h.Patch(Of(typeof(Monitor.CommonMonitor), nameof(Monitor.CommonMonitor.RequestAppealFrame)),
             prefix: Hook(nameof(SuppressAppealWhileBothActive)));
+        var customMatRemoveAll = AccessTools.Method(AccessTools.TypeByName("CustomMaterial"), "RemoveAll", Type.EmptyTypes);
+        if (customMatRemoveAll != null)
+            h.Patch(customMatRemoveAll, prefix: Hook(nameof(KeepCustomMaterialsWhileSplit)));
 
         Enabled = true;
         MelonLogger.Msg("[DualSide] Ready");
     }
+
+    // Prevents FadeProcess.ProcessingProcess from destroying shared CustomMaterial mask shaders used by the other side's UI.
+    private static bool KeepCustomMaterialsWhileSplit() => !Seeded;
 
     // Hides single-player submonitor appeal banners while split and the other side is actively in use.
     private static void SuppressAppealWhileBothActive(ref DB.OptionAppealID appealId)
@@ -386,6 +392,8 @@ internal static class DualSide
             _readerOwner = -1;
             SideChoice.Forget();
             SideSound.Split(false);
+        AsyncCueSheet.ResetCache();
+        FlushPendingCleanup();
             if (!_warmingStarted && _boxA.monoBehaviour != null)
             {
                 _warmingStarted = true;
@@ -418,6 +426,7 @@ internal static class DualSide
             Tell(_boxA, ProcessType.CommonProcess, 20000);
             Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);
             Begin(true);
+            AsyncCueSheet.ResetCache();
             NotesListCache.OnParted();
             MusicListCache.OnParted();
             MelonLogger.Msg($"[DualSide] Parted at track {GameManager.MusicTrackNumber}");
@@ -431,6 +440,8 @@ internal static class DualSide
             _flowB = null;
             _readerOwner = -1;
             SideSound.Split(false);
+        AsyncCueSheet.ResetCache();
+        FlushPendingCleanup();
             Join();
         }
     }
@@ -572,6 +583,8 @@ internal static class DualSide
         _noGc[0] = false;
         Join();
         SideSound.Split(false);
+        AsyncCueSheet.ResetCache();
+        FlushPendingCleanup();
         MelonLogger.Msg(credit ? "[DualSide] Rejoined" : "[DualSide] United");
     }
 
@@ -694,19 +707,14 @@ internal static class DualSide
     private static bool BeforeUnloadUnusedAndGC()
     {
         if (!Seeded) return true;
-        bool playing = InSong(0) || InSong(1) || GarbageCollector.GCMode == GarbageCollector.Mode.Disabled;
-        if (playing)
+        long heap = GC.GetTotalMemory(false);
+        if (heap - _heapAfter < HeldGarbageLimit)
         {
-            long heap = GC.GetTotalMemory(false);
-            if (heap - _heapAfter < HeldGarbageLimit)
-            {
-                _pendingCleanup = true;
-                MelonLogger.Msg($"[DualSide] Deferred unloadUnusedAndGC ({heap >> 20} MB)");
-                return false;
-            }
-            MelonLogger.Warning($"[DualSide] Heap {heap >> 20} MB, allowing unloadUnusedAndGC during song");
+            _pendingCleanup = true;
+            MelonLogger.Msg($"[DualSide] Deferred unloadUnusedAndGC ({heap >> 20} MB)");
+            return false;
         }
-        if (Time.unscaledTime - _lastCleanupAt < 2f) return false;
+        MelonLogger.Warning($"[DualSide] Heap {heap >> 20} MB, allowing unloadUnusedAndGC while split");
         _pendingCleanup = false;
         _lastCleanupAt = Time.unscaledTime;
         return true;
@@ -719,7 +727,7 @@ internal static class DualSide
 
     private static void FlushPendingCleanup()
     {
-        if (!_pendingCleanup || GarbageCollector.GCMode == GarbageCollector.Mode.Disabled) return;
+        if (!_pendingCleanup || Seeded || GarbageCollector.GCMode == GarbageCollector.Mode.Disabled) return;
         if (Time.unscaledTime - _lastCleanupAt < 2f) return;
         _pendingCleanup = false;
         _lastCleanupAt = Time.unscaledTime;

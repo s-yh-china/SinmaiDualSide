@@ -87,16 +87,17 @@ internal static class SideSound
         return DualSide.Current < 0 || owner < 0 || owner == DualSide.Current;
     }
 
-    private static bool OwnCue(ref Acb acbID, ref Player playerID, ref int target)
+    private static bool OwnCue(ref Acb acbID, ref Player playerID, ref int target, int cueID, bool prepare, int startTime, float volume)
     {
         int side = DualSide.Current;
         if (side < 0 || playerID == Player.SystemStart) return true;
         if (playerID == Player.Music)
         {
-            playerID = (Player)MusicVoice;
-            if (side == 1 && acbID == Acb.Music) acbID = (Acb)MusicSheetB;
-            target = side;
-            return true;
+            int mappedPlayer = MusicVoice;
+            int mappedAcb = side == 1 && acbID == Acb.Music ? MusicSheetB : (int)acbID;
+            // Write directly so SoundManager.Play's target+cueID dedup cannot drop MusicPrepare(cueID=0) behind a same-frame SE/Voice cue 0.
+            SoundManager.PlayingCueInfoList[mappedPlayer] = new SoundManager.PlayCueInfo(mappedAcb, mappedPlayer, cueID, prepare, side, startTime, volume);
+            return false;
         }
         if (target == 2) target = side;
         return target == side && Mine((int)playerID);
