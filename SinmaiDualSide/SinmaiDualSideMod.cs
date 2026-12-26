@@ -1,7 +1,7 @@
 using MelonLoader;
 using SinmaiDualSide.Core;
 
-[assembly: MelonInfo(typeof(SinmaiDualSide.SinmaiDualSideMod), "SinmaiDualSide", "1.0.0", "violetc")]
+[assembly: MelonInfo(typeof(SinmaiDualSide.SinmaiDualSideMod), "SinmaiDualSide", "0.1.0-alpha", "violetc & toto")]
 [assembly: MelonGame("sega-interactive", "Sinmai")]
 [assembly: HarmonyDontPatchAll]
 
