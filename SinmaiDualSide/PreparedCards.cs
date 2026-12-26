@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
-using Monitor.MusicSelect.ChainList;
+using MelonLoader;
 using UI.DaisyChainList;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -13,12 +13,15 @@ namespace SinmaiDualSide;
 // Pre-instantiates fresh inactive chain cards during calm non-song frames so song select opens without stalling.
 internal static class PreparedCards
 {
+    private const int PerTemplateCap = 64;
+
     private static readonly Dictionary<int, Queue<ChainObject>> Slots = new();
     private static readonly List<ChainObject> DualTemplates = new();
     private static GameObject _staging;
     private static bool _enabled;
     private static FieldInfo _source, _decoration;
     private static int _dualTemplateCursor;
+    private static int _hits, _misses;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
@@ -68,9 +71,11 @@ internal static class PreparedCards
             if (item != null && item.transform.parent == _staging.transform)
             {
                 item.transform.SetParent(target, false);
+                _hits++;
                 return item;
             }
         }
+        _misses++;
         return Object.Instantiate(source, target);
     }
 
@@ -82,12 +87,11 @@ internal static class PreparedCards
         {
             if (src == null || src.gameObject.scene.IsValid() || src.transform.IsChildOf(prefab.transform)) return;
             int id = src.GetInstanceID();
-            if (!Slots.ContainsKey(id)) Slots.Add(id, new Queue<ChainObject>(32));
+            if (!Slots.ContainsKey(id)) Slots.Add(id, new Queue<ChainObject>(PerTemplateCap));
             if (!DualTemplates.Contains(src)) DualTemplates.Add(src);
         }
         foreach (var list in prefab.GetComponentsInChildren<DaisyChainList>(true))
         {
-            if (list is not (MenuChainList or GenreSelectChainList or MusicSelectDaisyChainList)) continue;
             AddTemplate(_source.GetValue(list) as ChainObject);
             AddTemplate(_decoration.GetValue(list) as SeparateBaseChainObject);
         }
@@ -98,20 +102,28 @@ internal static class PreparedCards
             _staging.SetActive(false);
             Object.DontDestroyOnLoad(_staging);
         }
+        MelonLogger.Msg($"[DualSide] PreparedCards armed: {DualTemplates.Count} templates (cap={PerTemplateCap})");
     }
 
     internal static void StepDualPool()
     {
-        if (!_enabled || DualTemplates.Count == 0 || _staging == null || Time.unscaledDeltaTime > 0.020f) return;
-        for (int n = 0; n < DualTemplates.Count; n++)
+        if (!_enabled || DualTemplates.Count == 0 || _staging == null || Time.unscaledDeltaTime > 0.018f) return;
+        int made = 0;
+        for (int n = 0; n < DualTemplates.Count && made < 2; n++)
         {
             var tpl = DualTemplates[_dualTemplateCursor++ % DualTemplates.Count];
             if (tpl == null) continue;
             int id = tpl.GetInstanceID();
-            if (!Slots.TryGetValue(id, out var q)) { q = new Queue<ChainObject>(32); Slots[id] = q; }
-            if (q.Count >= 28) continue;
+            if (!Slots.TryGetValue(id, out var q)) { q = new Queue<ChainObject>(PerTemplateCap); Slots[id] = q; }
+            if (q.Count >= PerTemplateCap) continue;
             q.Enqueue(Object.Instantiate(tpl, _staging.transform));
-            return;
+            made++;
         }
+    }
+
+    internal static void ReportStats()
+    {
+        if (_hits == 0 && _misses == 0) return;
+        MelonLogger.Msg($"[DualSide] PreparedCards stats: hits={_hits} misses={_misses}");
     }
 }

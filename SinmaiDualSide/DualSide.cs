@@ -57,6 +57,8 @@ internal static class DualSide
         StallProbe.Install(h);
         SideInput.Install(h);
         SideSound.Install(h);
+        AsyncCueSheet.Install(h);
+        NotesListCache.Install(h);
         PreparedCards.Install(h);
         MusicClock.Install(h);
         SideRest.Install(h);
@@ -68,7 +70,7 @@ internal static class DualSide
         h.Patch(Of(typeof(WarningProcess), "EndWarning"), prefix: Hook(nameof(Seed)));
         h.Patch(Of(typeof(ProcessManager), nameof(ProcessManager.OnGotoTestMode)), prefix: Hook(nameof(FoldWith)));
         h.Patch(Of(typeof(ProcessManager), nameof(ProcessManager.OnGotoErrorMode)), prefix: Hook(nameof(FoldWith)));
-        h.Patch(Of(typeof(GameMain), nameof(GameMain.OnApplicationQuit)), prefix: Hook(nameof(Fold)));
+        h.Patch(Of(typeof(GameMain), nameof(GameMain.OnApplicationQuit)), prefix: Hook(nameof(OnQuit)));
 
         foreach (string step in new[] { nameof(ProcessManager.Update), nameof(ProcessManager.LateUpdate) })
             h.Patch(Of(typeof(ProcessManager), step), prefix: Hook(nameof(TurnBegins)), finalizer: Hook(step == nameof(ProcessManager.Update) ? nameof(UpdateEnds) : nameof(LateUpdateEnds)));
@@ -384,6 +386,7 @@ internal static class DualSide
             Tell(_boxA, ProcessType.CommonProcess, 20000);
             Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);
             Begin(true);
+            NotesListCache.OnParted();
             MelonLogger.Msg($"[DualSide] Parted at track {GameManager.MusicTrackNumber}");
         }
         catch (Exception ex)
@@ -509,6 +512,13 @@ internal static class DualSide
         Fold(true);
         Tell(_boxA, ProcessType.CommonProcess, 20000);
         Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);
+    }
+
+    private static void OnQuit()
+    {
+        PreparedCards.ReportStats();
+        AsyncCueSheet.Shutdown();
+        Fold();
     }
 
     private static void Fold() => Fold(false);

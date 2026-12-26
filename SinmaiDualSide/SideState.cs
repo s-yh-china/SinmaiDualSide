@@ -24,7 +24,7 @@ internal sealed class SideState
     private static readonly Type[] WholeManagers =
     {
         typeof(CourseManager), typeof(GamePlayManager), typeof(GhostManager), typeof(MissionManager), typeof(NetDataManager),
-        typeof(TicketManager), typeof(UserDataManager), typeof(SpecialEffectManager), typeof(MagicalPassManager),
+        typeof(NotesListManager), typeof(TicketManager), typeof(UserDataManager), typeof(SpecialEffectManager), typeof(MagicalPassManager),
     };
 
     // MapMaster also owns the shared map catalogue; swap only the per-credit fields.
@@ -91,7 +91,8 @@ internal sealed class SideState
             if (here != null && here.GetType().IsGenericType)
             {
                 var kind = here.GetType().GetGenericTypeDefinition();
-                if (kind == typeof(List<>) || kind == typeof(Dictionary<,>)) return Activator.CreateInstance(here.GetType(), here);
+                if (kind == typeof(List<>) || kind == typeof(Dictionary<,>) || kind == typeof(SortedDictionary<,>))
+                    return Activator.CreateInstance(here.GetType(), here);
             }
             return here;
         }
