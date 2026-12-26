@@ -7,17 +7,21 @@ using IO;
 using MAI2.Util;
 using Manager;
 using MelonLoader;
+using Monitor.Entry;
+using Monitor.Entry.Parts;
+using Monitor.Entry.Util;
 using Process;
 using Process.Information;
 using Process.ModeSelect;
 using Process.MusicSelectInfo;
 using UnityEngine;
 using Area = Manager.InputManager.TouchPanelArea;
+using ButtonSetting = Manager.InputManager.ButtonSetting;
 using Page = Process.MusicSelectProcess.SubSequence;
 
 namespace SinmaiDualSide.Bench;
 
-// Deterministic state-machine driver that exercises split 1P/2P gameplay transitions and quits with a log marker.
+// Deterministic state-machine benchmark driver with per-step state assertions.
 internal static class BenchRunner
 {
     private enum Stage
@@ -30,31 +34,54 @@ internal static class BenchRunner
         Done,
     }
 
+    private enum P1Sub
+    {
+        EnterMusic,
+        ScrollSongs,
+        SwitchCategories,
+        OpenMenu,
+        StartSong,
+    }
+
     private static readonly AccessTools.FieldRef<ProcessManager, LinkedList<ProcessManager.ProcessControle>> ProcessList =
         AccessTools.FieldRefAccess<ProcessManager, LinkedList<ProcessManager.ProcessControle>>("_processList");
     private static readonly FieldInfo SubSeqField = AccessTools.Field(typeof(MusicSelectProcess), "_currentPlayerSubSequence");
     private static readonly FieldInfo MainSeqField = AccessTools.Field(typeof(MusicSelectProcess), "_mainSequence");
     private static readonly FieldInfo EntryMonitorsField = AccessTools.Field(typeof(EntryProcess), "_monitors");
+    private static readonly FieldInfo EntryScreenMgrField = AccessTools.Field(typeof(EntryMonitor), "_screen");
+    private static readonly FieldInfo ScreenCurrentTypeField = AccessTools.Field(typeof(ScreenManager), "_currentScreenType");
+    private static readonly FieldInfo ScreenDictField = AccessTools.Field(typeof(ScreenManager), "_screens");
+    private static readonly FieldInfo EntryScreenButtonsField = AccessTools.Field(typeof(EntryScreen), "Buttons");
+    private static readonly FieldInfo PhotoSeqField = AccessTools.Field(typeof(PhotoShootProcess), "_photoSequences");
 
     private static readonly HashSet<JvsButtonID> HeldButtons = new();
     private static readonly HashSet<JvsButtonID> TriggerButtons = new();
     private static readonly ulong[] TouchMask = new ulong[2];
-    private static int _holdFrames;
+    private static int _triggerFrame = -1;
+    private static int _releaseFrame = -1;
     private static bool _wantSkip2P;
 
     private static ProcessManager _mgrA;
     private static ProcessManager _mgrB;
     private static Stage _stage = Stage.Boot;
+    private static P1Sub _p1Sub = P1Sub.EnterMusic;
     private static float _startedAt;
     private static float _stageAt;
     private static float _nextActionAt;
-    private static int _p1Step;
+    private static int _scrollDone;
+    private static int _catDone;
+    private static int _lastMusicIdx = int.MinValue;
+    private static int _lastCatIdx = int.MinValue;
+    private static int _catAttempts;
+    private static bool _waitingScrollDelta;
+    private static bool _waitingCatDelta;
     private static bool _p2SkipSent;
     private static int _p2PostScrolls;
+    private static string _lastBootLog = string.Empty;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
-        h.Patch(AccessTools.Method(typeof(InputManager), "UpdateTouchPanel"),
+        h.Patch(AccessTools.Method(typeof(InputManager), "UpdateAmInput"),
             prefix: new HarmonyMethod(typeof(BenchRunner), nameof(PumpInput)));
         h.Patch(AccessTools.Method(typeof(InputManager), nameof(InputManager.GetTouchPanelAreaDown), new[] { typeof(int), typeof(Area) }),
             postfix: new HarmonyMethod(typeof(BenchRunner), nameof(TouchDown)));
@@ -79,30 +106,49 @@ internal static class BenchRunner
             HeldButtons.Add(b);
             TriggerButtons.Add(b);
         }
-        _holdFrames = frames;
+        int nextFrame = Time.frameCount + 1;
+        _triggerFrame = nextFrame;
+        _releaseFrame = nextFrame + Math.Max(1, frames);
     }
 
-    private static void PulseTouch(int player, Area area, int frames = 4)
+    private static void PulseTouch(int player, Area area)
     {
         HeldButtons.Clear();
         TriggerButtons.Clear();
         TouchMask[0] = 0;
         TouchMask[1] = 0;
         TouchMask[player] = 1UL << (int)area;
-        _holdFrames = frames;
+        _triggerFrame = Time.frameCount + 1;
+        _releaseFrame = _triggerFrame + 4;
     }
 
     private static void PumpInput()
     {
-        if (_holdFrames <= 0)
+        int f = Time.frameCount;
+        if (_releaseFrame >= 0 && f >= _releaseFrame)
         {
             HeldButtons.Clear();
             TriggerButtons.Clear();
             TouchMask[0] = 0;
             TouchMask[1] = 0;
-            return;
+            _triggerFrame = -1;
+            _releaseFrame = -1;
         }
-        _holdFrames--;
+    }
+
+    private static void JvsRaw(JvsButtonID button, ref bool __result)
+    {
+        if (__result) return;
+        int f = Time.frameCount;
+        if (_triggerFrame >= 0 && f >= _triggerFrame && f < _releaseFrame && HeldButtons.Contains(button))
+            __result = true;
+    }
+
+    private static void JvsTrigger(JvsButtonID button, ref bool __result)
+    {
+        if (__result) return;
+        if (Time.frameCount == _triggerFrame && TriggerButtons.Contains(button))
+            __result = true;
     }
 
     private static void TouchDown(int __0, Area __1, ref bool __result)
@@ -125,16 +171,6 @@ internal static class BenchRunner
         }
     }
 
-    private static void JvsRaw(JvsButtonID button, ref bool __result)
-    {
-        if (!__result && HeldButtons.Contains(button)) __result = true;
-    }
-
-    private static void JvsTrigger(JvsButtonID button, ref bool __result)
-    {
-        if (!__result && TriggerButtons.Remove(button)) __result = true;
-    }
-
     private static void AfterProcessManagerUpdate(ProcessManager __instance)
     {
         if (_mgrA == null)
@@ -154,7 +190,7 @@ internal static class BenchRunner
         float now = Time.unscaledTime;
         if (now - _startedAt > 210f)
         {
-            MelonLogger.Warning($"[Bench] TIMEOUT at stage={_stage} p1Step={_p1Step} split={DualSideApi.IsSplit}");
+            MelonLogger.Warning($"[Bench] TIMEOUT at stage={_stage} p1Sub={_p1Sub} scroll={_scrollDone} cat={_catDone} split={DualSideApi.IsSplit}");
             Finish();
             return;
         }
@@ -210,33 +246,101 @@ internal static class BenchRunner
         return !msp.IsInputLocking(player);
     }
 
+    private static JvsButtonID ToJvs(int player, ButtonSetting setting)
+    {
+        int idx = (int)setting;
+        if (idx is < 0 or > 7) return JvsButtonID.Invalid;
+        return player == 0 ? (JvsButtonID)((int)JvsButtonID.Button1_1P + idx) : (JvsButtonID)((int)JvsButtonID.Button1_2P + idx);
+    }
+
+    private static bool TryPickEntryButton(EntryMonitor monitor, int player, out ScreenType currentScreen, out JvsButtonID button)
+    {
+        currentScreen = ScreenType.None;
+        button = JvsButtonID.Invalid;
+        if (monitor == null) return false;
+        var sm = EntryScreenMgrField?.GetValue(monitor) as ScreenManager;
+        if (sm == null) return false;
+        currentScreen = (ScreenType)ScreenCurrentTypeField.GetValue(sm);
+        if (currentScreen is ScreenType.WaitPartner or ScreenType.DoneEntry or ScreenType.None) return false;
+
+        if (ScreenDictField?.GetValue(sm) is Dictionary<ScreenType, EntryScreen> dict && dict.TryGetValue(currentScreen, out var screen) && screen != null)
+        {
+            if (EntryScreenButtonsField?.GetValue(screen) is List<EntryButton> list && list.Count > 0)
+            {
+                // First created button on ConfirmEntry is GuestPlay; on ConfirmGuest/ConfirmNewUser is Yes.
+                var eb = list[0];
+                if (eb != null && eb.IsFinishedActivate && !eb.IsLock)
+                {
+                    button = ToJvs(player, eb.ButtonSetting);
+                    return button != JvsButtonID.Invalid;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void LogBootOnce(string msg)
+    {
+        if (msg == _lastBootLog) return;
+        _lastBootLog = msg;
+        MelonLogger.Msg("[Bench] " + msg);
+    }
+
     private static void StepBoot(float now)
     {
         if (FindProcess<MusicSelectProcess>(_mgrA) is { } msp && IsMusicSelectReady(msp, 0, out _) && IsMusicSelectReady(msp, 1, out _))
         {
             SetStage(Stage.WaitPart, now, "both players at MusicSelect");
-            _nextActionAt = now + 1.2f;
+            _nextActionAt = now + 1.0f;
             return;
         }
 
         if (FindProcess<AdvertiseProcess>(_mgrA) != null || FindProcess<AdvDemoProcess>(_mgrA) != null)
         {
-            PulseButtons(4, JvsButtonID.Button4_1P, JvsButtonID.Button4_2P);
-            _nextActionAt = now + 0.8f;
+            LogBootOnce("Advertise -> pressing Button4 on both");
+            PulseButtons(3, JvsButtonID.Button4_1P, JvsButtonID.Button4_2P);
+            _nextActionAt = now + 0.7f;
             return;
         }
 
         if (FindProcess<EntryProcess>(_mgrA) is { } entry)
         {
-            var users = Singleton<UserDataManager>.Instance;
-            var monitors = EntryMonitorsField?.GetValue(entry) as List<Monitor.Entry.EntryMonitor>;
-            bool p1Done = users.GetUserData(0).IsEntry || (monitors != null && monitors.Count > 0 && monitors[0].IsDecide);
-            bool p2Done = users.GetUserData(1).IsEntry || (monitors != null && monitors.Count > 1 && monitors[1].IsDecide);
+            var monitors = EntryMonitorsField?.GetValue(entry) as List<EntryMonitor>;
             var btns = new List<JvsButtonID>();
-            if (!p1Done) btns.Add(JvsButtonID.Button4_1P);
-            if (!p2Done) btns.Add(JvsButtonID.Button4_2P);
-            if (btns.Count > 0) PulseButtons(4, btns.ToArray());
-            _nextActionAt = now + 0.65f;
+            ScreenType s0 = ScreenType.None, s1 = ScreenType.None;
+            JvsButtonID b0 = JvsButtonID.Invalid, b1 = JvsButtonID.Invalid;
+            bool r0 = monitors != null && monitors.Count > 0 && TryPickEntryButton(monitors[0], 0, out s0, out b0);
+            bool r1 = monitors != null && monitors.Count > 1 && TryPickEntryButton(monitors[1], 1, out s1, out b1);
+            if (r0) btns.Add(b0);
+            if (r1) btns.Add(b1);
+            // Once both players reach WaitPartner, press Start (Button04) so the 2P credit starts immediately.
+            if (s0 == ScreenType.WaitPartner && s1 == ScreenType.WaitPartner)
+            {
+                btns.Add(JvsButtonID.Button4_1P);
+                btns.Add(JvsButtonID.Button4_2P);
+            }
+            LogBootOnce($"Entry screens: 1P={s0} 2P={s1} press=[{string.Join(",", btns)}]");
+            if (btns.Count > 0) PulseButtons(3, btns.ToArray());
+            _nextActionAt = now + 0.55f;
+            return;
+        }
+
+        if (FindProcess<PhotoShootProcess>(_mgrA) is { } photo)
+        {
+            var seqs = PhotoSeqField?.GetValue(photo) as Array;
+            var btns = new List<JvsButtonID>();
+            string s0 = seqs != null && seqs.Length > 0 ? seqs.GetValue(0)?.ToString() ?? "" : "";
+            string s1 = seqs != null && seqs.Length > 1 ? seqs.GetValue(1)?.ToString() ?? "" : "";
+            void Pick(int p, string seq)
+            {
+                if (seq.Contains("First")) btns.Add(ToJvs(p, ButtonSetting.Button04));
+                else if (seq.Contains("Confirm") || seq.Contains("Cofirm")) btns.Add(ToJvs(p, ButtonSetting.Button05));
+            }
+            Pick(0, s0);
+            Pick(1, s1);
+            LogBootOnce($"PhotoShoot seqs: 1P={s0} 2P={s1} press=[{string.Join(",", btns)}]");
+            if (btns.Count > 0) PulseButtons(3, btns.ToArray());
+            _nextActionAt = now + 0.5f;
             return;
         }
 
@@ -245,8 +349,9 @@ internal static class BenchRunner
             || FindProcess<PlInformationProcess>(_mgrA) != null
             || FindProcess<MusicSelectInfoProcess>(_mgrA) != null)
         {
-            PulseButtons(4, JvsButtonID.Button4_1P, JvsButtonID.Button4_2P);
-            _nextActionAt = now + 0.55f;
+            LogBootOnce("ModeSelect/Info -> pressing Button4 on both");
+            PulseButtons(3, JvsButtonID.Button4_1P, JvsButtonID.Button4_2P);
+            _nextActionAt = now + 0.5f;
         }
     }
 
@@ -255,7 +360,7 @@ internal static class BenchRunner
         if (DualSideApi.IsSplit)
         {
             SetStage(Stage.Start2P, now, "split active");
-            _nextActionAt = now + 1.2f;
+            _nextActionAt = now + 1.0f;
             return;
         }
 
@@ -264,8 +369,8 @@ internal static class BenchRunner
             && (p0 == Page.Music || p0 == Page.Genre) && (p1 == Page.Music || p1 == Page.Genre))
         {
             MelonLogger.Msg("[Bench] Touching E5 to split");
-            PulseTouch(0, Area.E5, 4);
-            _nextActionAt = now + 1.5f;
+            PulseTouch(0, Area.E5);
+            _nextActionAt = now + 1.2f;
         }
     }
 
@@ -274,17 +379,20 @@ internal static class BenchRunner
         if (FindProcess<GameProcess>(_mgrB) != null)
         {
             if (now - _stageAt < 2.0f) return;
-            _p1Step = 0;
+            _p1Sub = P1Sub.EnterMusic;
+            _scrollDone = 0;
+            _catDone = 0;
+            _waitingScrollDelta = false;
+            _waitingCatDelta = false;
             SetStage(Stage.Drive1P, now, "2P in GameProcess");
-            _nextActionAt = now + 1.0f;
+            _nextActionAt = now + 0.8f;
             return;
         }
 
-        // Advance 2P from Genre -> Music -> Menu -> Start Game.
         if (FindProcess<MusicSelectProcess>(_mgrB) != null)
         {
-            PulseButtons(4, JvsButtonID.Button4_2P);
-            _nextActionAt = now + 0.65f;
+            PulseButtons(3, JvsButtonID.Button4_2P);
+            _nextActionAt = now + 0.6f;
         }
     }
 
@@ -296,53 +404,108 @@ internal static class BenchRunner
             _p2SkipSent = false;
             _p2PostScrolls = 0;
             SetStage(Stage.Finish2P, now, "1P in GameProcess");
-            _nextActionAt = now + 1.5f;
+            _nextActionAt = now + 1.2f;
             return;
         }
 
         var msp = FindProcess<MusicSelectProcess>(_mgrA);
         if (msp == null || !IsMusicSelectReady(msp, 0, out var page)) return;
 
-        if (_p1Step == 0 && page == Page.Genre)
+        switch (_p1Sub)
         {
-            MelonLogger.Msg("[Bench] 1P enter Music from Genre");
-            PulseButtons(4, JvsButtonID.Button4_1P);
-            _nextActionAt = now + 0.8f;
-            return;
-        }
+            case P1Sub.EnterMusic:
+                if (page == Page.Music)
+                {
+                    _p1Sub = P1Sub.ScrollSongs;
+                    _lastMusicIdx = msp.CurrentMusicSelect;
+                    _waitingScrollDelta = false;
+                    MelonLogger.Msg($"[Bench] 1P entered Music (idx={_lastMusicIdx} cat={msp.CurrentCategorySelect})");
+                    _nextActionAt = now + 0.4f;
+                    return;
+                }
+                MelonLogger.Msg($"[Bench] 1P entering Music from {page}");
+                PulseButtons(3, JvsButtonID.Button4_1P);
+                _nextActionAt = now + 0.65f;
+                return;
 
-        if (_p1Step < 8)
-        {
-            _p1Step++;
-            MelonLogger.Msg($"[Bench] 1P scroll song {_p1Step}/8");
-            PulseButtons(3, JvsButtonID.Button3_1P);
-            _nextActionAt = now + 0.55f;
-            return;
-        }
+            case P1Sub.ScrollSongs:
+                if (page != Page.Music)
+                {
+                    _p1Sub = P1Sub.EnterMusic;
+                    return;
+                }
+                if (_waitingScrollDelta)
+                {
+                    if (msp.CurrentMusicSelect != _lastMusicIdx)
+                    {
+                        _scrollDone++;
+                        _lastMusicIdx = msp.CurrentMusicSelect;
+                        int songId = msp.GetCombineMusic(0)?.GetID(msp.ScoreType) ?? 0;
+                        MelonLogger.Msg($"[Bench] 1P scrolled {_scrollDone}/8 -> idx={_lastMusicIdx} song={songId}");
+                    }
+                    _waitingScrollDelta = false;
+                }
+                if (_scrollDone >= 8)
+                {
+                    _p1Sub = P1Sub.SwitchCategories;
+                    _lastCatIdx = msp.CurrentCategorySelect;
+                    _catAttempts = 0;
+                    _waitingCatDelta = false;
+                    _nextActionAt = now + 0.4f;
+                    return;
+                }
+                _waitingScrollDelta = true;
+                PulseButtons(3, JvsButtonID.Button3_1P);
+                _nextActionAt = now + 0.45f;
+                return;
 
-        if (_p1Step < 10)
-        {
-            _p1Step++;
-            MelonLogger.Msg($"[Bench] 1P switch category {_p1Step - 8}/2");
-            PulseButtons(3, JvsButtonID.Button2_1P);
-            _nextActionAt = now + 0.75f;
-            return;
-        }
+            case P1Sub.SwitchCategories:
+                if (page != Page.Music)
+                {
+                    _p1Sub = P1Sub.EnterMusic;
+                    return;
+                }
+                if (_waitingCatDelta)
+                {
+                    if (msp.CurrentCategorySelect != _lastCatIdx)
+                    {
+                        _catDone++;
+                        _lastCatIdx = msp.CurrentCategorySelect;
+                        MelonLogger.Msg($"[Bench] 1P category {_catDone}/2 -> cat={_lastCatIdx}");
+                    }
+                    _waitingCatDelta = false;
+                }
+                if (_catDone >= 2 || _catAttempts >= 6)
+                {
+                    _p1Sub = P1Sub.OpenMenu;
+                    _nextActionAt = now + 0.4f;
+                    return;
+                }
+                _waitingCatDelta = true;
+                _catAttempts++;
+                // E2 (TouchPanelArea 27) switches to the next category tab in MusicSelectSequence.
+                PulseTouch(0, Area.E2);
+                _nextActionAt = now + 0.65f;
+                return;
 
-        if (_p1Step == 10)
-        {
-            _p1Step++;
-            MelonLogger.Msg("[Bench] 1P open Menu");
-            PulseButtons(4, JvsButtonID.Button4_1P);
-            _nextActionAt = now + 1.2f;
-            return;
-        }
+            case P1Sub.OpenMenu:
+                if (page == Page.Menu)
+                {
+                    _p1Sub = P1Sub.StartSong;
+                    MelonLogger.Msg("[Bench] 1P entered Menu");
+                    _nextActionAt = now + 1.0f;
+                    return;
+                }
+                PulseButtons(3, JvsButtonID.Button4_1P);
+                _nextActionAt = now + 0.65f;
+                return;
 
-        // Confirm start song from Menu / Difficulty.
-        MelonLogger.Msg("[Bench] 1P confirm start song");
-        PulseButtons(4, JvsButtonID.Button4_1P);
-        _nextActionAt = now + 0.8f;
-        _stageAt = now;
+            case P1Sub.StartSong:
+                PulseButtons(3, JvsButtonID.Button4_1P);
+                _nextActionAt = now + 0.7f;
+                _stageAt = now;
+                return;
+        }
     }
 
     private static void StepFinish2P(float now)
@@ -352,26 +515,32 @@ internal static class BenchRunner
             _p2SkipSent = true;
             _wantSkip2P = true;
             MelonLogger.Msg("[Bench] 2P requesting track skip -> Result");
-            _nextActionAt = now + 2.0f;
+            _nextActionAt = now + 1.5f;
             return;
         }
 
         if (FindProcess<ResultProcess>(_mgrB) != null)
         {
-            PulseButtons(4, JvsButtonID.Button4_2P);
-            _nextActionAt = now + 0.7f;
+            PulseButtons(3, JvsButtonID.Button4_2P);
+            _nextActionAt = now + 0.6f;
             return;
         }
 
         var mspB = FindProcess<MusicSelectProcess>(_mgrB);
-        if (mspB != null && IsMusicSelectReady(mspB, 1, out _))
+        if (mspB != null && IsMusicSelectReady(mspB, 1, out var pB))
         {
+            if (pB == Page.Genre)
+            {
+                PulseButtons(3, JvsButtonID.Button4_2P);
+                _nextActionAt = now + 0.6f;
+                return;
+            }
             if (_p2PostScrolls < 3)
             {
                 _p2PostScrolls++;
                 MelonLogger.Msg($"[Bench] 2P post-result scroll {_p2PostScrolls}/3");
                 PulseButtons(3, JvsButtonID.Button3_2P);
-                _nextActionAt = now + 0.6f;
+                _nextActionAt = now + 0.5f;
                 return;
             }
             Finish();
