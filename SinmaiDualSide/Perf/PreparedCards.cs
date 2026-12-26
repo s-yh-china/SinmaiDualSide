@@ -54,8 +54,8 @@ internal static class PreparedCards
         !(_scrollCardField?.GetValue(__instance) != null
           && _chainObjectListField?.GetValue(__instance) is List<ChainObject> { Count: >= 11 });
 
-    // Builds DaisyChainList standby cards incrementally and wakes active slots behind the curtain so first Deploy does not spike.
-    internal static bool InitChainStep(DaisyChainList list, int countPerStep, int maxActiveCards = 11)
+    // Builds DaisyChainList standby cards incrementally behind the curtain without waking them (avoids 20+ frames of Canvas.BuildBatch during StageMusicSelect).
+    internal static bool InitChainStep(DaisyChainList list, int countPerStep)
     {
         if (list == null || _chainObjectListField?.GetValue(list) is not List<ChainObject> cards) return true;
         if (_scrollCardField?.GetValue(list) != null && cards.Count >= 11) return true;
@@ -76,7 +76,7 @@ internal static class PreparedCards
         while (cards.Count < 11 && done < countPerStep)
         {
             var idx = cards.Count;
-            var card = TakeCore(src, view, wake: idx < maxActiveCards);
+            var card = Take(src, view);
             card.name = card.name.Replace("(Clone)", idx.ToString("00"));
             card.SetChainActive(false);
             cards.Add(card);
@@ -92,7 +92,7 @@ internal static class PreparedCards
 
         if (cards.Count >= 11 && _scrollCardField?.GetValue(list) == null)
         {
-            var scroll = TakeCore(src, view, wake: false);
+            var scroll = Take(src, view);
             scroll.name = src.name + "_ScrollCard";
             scroll.ResetChain();
             scroll.SetChainActive(false);
@@ -135,11 +135,9 @@ internal static class PreparedCards
     }
 
     private static SeparateBaseChainObject TakeDecoration(SeparateBaseChainObject source, Transform target) =>
-        (SeparateBaseChainObject)TakeCore(source, target, wake: false);
+        (SeparateBaseChainObject)Take(source, target);
 
-    private static ChainObject Take(ChainObject source, Transform target) => TakeCore(source, target, wake: false);
-
-    private static ChainObject TakeCore(ChainObject source, Transform target, bool wake)
+    private static ChainObject Take(ChainObject source, Transform target)
     {
         if (_staging != null && source != null && target != null)
         {
@@ -151,7 +149,6 @@ internal static class PreparedCards
                 if (item != null && item.transform.parent == _staging.transform)
                 {
                     item.transform.SetParent(target, false);
-                    if (wake && !item.gameObject.activeSelf) item.gameObject.SetActive(true);
                     _hits++;
                     return item;
                 }

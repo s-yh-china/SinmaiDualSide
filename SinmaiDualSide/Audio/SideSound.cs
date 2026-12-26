@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using System.Text;
 using HarmonyLib;
 using MAI2.Util;
@@ -21,6 +22,7 @@ internal static class SideSound
     private const int SpeakerLeft = 4, SpeakerRight = 5, HeadphoneLeft = 2, HeadphoneRight = 3;
     private static readonly float[] Master = [1f, 1f];
     private static bool _patchingAcf;
+    private static GCHandle _pinnedAcf;
 
     internal static int[] MusicVoices => [Music, MusicB];
     internal static int MusicVoice => DualSideRuntime.Current == 1 ? MusicB : Music;
@@ -174,6 +176,14 @@ internal static class SideSound
         if (DualSideRuntime.Current != 0) Master[1] = ____masterVolume;
     }
 
+    // CRIWARE retains the raw pointer passed to RegisterAcf(byte[]); keep it pinned for the process lifetime.
+    private static void PinAcf(byte[] data)
+    {
+        var next = GCHandle.Alloc(data, GCHandleType.Pinned);
+        if (_pinnedAcf.IsAllocated) _pinnedAcf.Free();
+        _pinnedAcf = next;
+    }
+
     private static bool PatchAcfFile(CriFsBinder binder, string acfPath)
     {
         if (_patchingAcf || binder != null || string.IsNullOrEmpty(acfPath) || !File.Exists(acfPath)) return true;
@@ -181,6 +191,7 @@ internal static class SideSound
         {
             var bytes = File.ReadAllBytes(acfPath);
             if (!TryDisablePreviewCueLimit(bytes)) return true;
+            PinAcf(bytes);
             _patchingAcf = true;
             try { CriAtomEx.RegisterAcf(bytes); }
             finally { _patchingAcf = false; }
@@ -200,7 +211,10 @@ internal static class SideSound
         try
         {
             if (TryDisablePreviewCueLimit(acfData))
+            {
+                PinAcf(acfData);
                 MelonLogger.Msg("[DualSide] Patched ACF Preview category cue limit (memory)");
+            }
         }
         catch (Exception ex)
         {

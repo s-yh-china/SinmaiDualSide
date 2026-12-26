@@ -172,6 +172,8 @@ internal static class StagedStart
             finalizer: new HarmonyMethod(typeof(StagedStart), nameof(ExitTrackedOnStart)));
         h.Patch(AccessTools.Method(typeof(ResultMonitor), nameof(ResultMonitor.SetStartData)),
             prefix: new HarmonyMethod(typeof(StagedStart), nameof(OnResultSetStartData)));
+        h.Patch(AccessTools.Method(typeof(ResultMonitor), nameof(ResultMonitor.TimelineInterpretation)),
+            prefix: new HarmonyMethod(typeof(StagedStart), nameof(OnResultTimelineInterpretation)));
         h.Patch(AccessTools.Method(typeof(ResultProcess), "OnUpdate", Type.EmptyTypes),
             prefix: new HarmonyMethod(typeof(StagedStart), nameof(FlushResultAction)));
 
@@ -301,6 +303,17 @@ internal static class StagedStart
         if (_activeOnStartProcess is not ResultProcess rp) return true;
         if (!DeferredResultActions.TryGetValue(rp, out var entry)) DeferredResultActions[rp] = entry = (Time.frameCount, new List<Action>(2));
         entry.List.Add(() => __instance.SetStartData(clearRankOriginal, clearRank, difficulty, resultScoreViewType, isSingle, isClear, naviCharaID, isUtage));
+        return false;
+    }
+
+    // Must stay paired with OnResultSetStartData because TimelineInterpretation binds objects created in SetStartData.
+    private static bool OnResultTimelineInterpretation(ResultMonitor __instance)
+    {
+        if (__instance == null) return true;
+        if (DualSideRuntime.Seeded && !__instance.IsActive()) return false;
+        if (_activeOnStartProcess is not ResultProcess rp) return true;
+        if (!DeferredResultActions.TryGetValue(rp, out var entry)) DeferredResultActions[rp] = entry = (Time.frameCount, new List<Action>(2));
+        entry.List.Add(__instance.TimelineInterpretation);
         return false;
     }
 
@@ -484,18 +497,17 @@ internal static class StagedStart
         var activeMon = (side == 0 ? left : right).GetComponent<MusicSelectMonitor>();
         if (activeMon == null || !Singleton<UserDataManager>.Instance.GetUserData(side).IsEntry) yield break;
 
-        var busy = DualSideRuntime.InSong(1 - side);
-        var chainSpecs = new (DaisyChainList List, int PerStep, int MaxWake)[]
+        var lists = new[]
         {
-            (MsMusicListField?.GetValue(activeMon) as DaisyChainList, busy ? 2 : 4, 11),
-            (MsNormalListField?.GetValue(activeMon) as DaisyChainList, busy ? 3 : 6, 11),
-            (MsMenuListField?.GetValue(activeMon) as DaisyChainList, busy ? 1 : 2, 6),
-            (MsGenreListField?.GetValue(activeMon) as DaisyChainList, busy ? 3 : 6, 11)
+            MsMusicListField?.GetValue(activeMon) as DaisyChainList,
+            MsNormalListField?.GetValue(activeMon) as DaisyChainList,
+            MsMenuListField?.GetValue(activeMon) as DaisyChainList,
+            MsGenreListField?.GetValue(activeMon) as DaisyChainList
         };
-        foreach (var spec in chainSpecs)
+        foreach (var list in lists)
         {
-            if (spec.List == null) continue;
-            while (!PreparedCards.InitChainStep(spec.List, spec.PerStep, spec.MaxWake)) yield return true;
+            if (list == null) continue;
+            while (!PreparedCards.InitChainStep(list, 6)) yield return true;
             yield return true;
         }
 
@@ -523,9 +535,9 @@ internal static class StagedStart
         DoneMsSetData.Add(activeMon);
         yield return true;
 
-        foreach (var spec in chainSpecs)
+        foreach (var list in lists)
         {
-            if (spec.List is Monitor.MusicSelect.ChainList.MusicSelectDaisyChainList msList)
+            if (list is Monitor.MusicSelect.ChainList.MusicSelectDaisyChainList msList)
             {
                 msList.AdvancedInitialize(proc, box.assetManager, side);
                 DoneAdvancedInit.Add(msList);
