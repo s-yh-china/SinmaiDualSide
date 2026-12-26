@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Reflection;
 using System.Text;
 using HarmonyLib;
 using Manager;
 using MelonLoader;
+using MelonLoader.Utils;
 using Monitor;
 using Monitor.Game;
 using Monitor.MusicSelect.ChainList;
@@ -15,12 +17,13 @@ using Type = System.Type;
 
 namespace SinmaiDualSide;
 
-// Measures per-frame Inclusive/Self timings on heavy page-transition methods and logs any frame >= 16 ms while split.
+// Measures per-frame Inclusive/Self timings on heavy page-transition methods (active only with Bench DLL or SINMAI_DUALSIDE_PROBE=1).
 internal static class StallProbe
 {
     private const double ReportThresholdMs = 16.0;
     private const double ItemMinMs = 0.5;
     private static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
+    private static bool _active;
 
     private struct Bucket
     {
@@ -51,6 +54,11 @@ internal static class StallProbe
 
     internal static void Install(HarmonyLib.Harmony h)
     {
+        bool benchPresent = File.Exists(Path.Combine(MelonEnvironment.ModsDirectory, "SinmaiDualSide.Bench.dll"));
+        bool envEnabled = string.Equals(Environment.GetEnvironmentVariable("SINMAI_DUALSIDE_PROBE"), "1", StringComparison.Ordinal);
+        if (!benchPresent && !envEnabled) return;
+        _active = true;
+
         var pre = new HarmonyMethod(typeof(StallProbe), nameof(Enter)) { priority = Priority.First };
         var fin = new HarmonyMethod(typeof(StallProbe), nameof(Exit)) { priority = Priority.Last };
 
@@ -125,6 +133,10 @@ internal static class StallProbe
         Watch(typeof(SoundCtrl), "LoadCueSheet");
         Watch(typeof(SoundCtrl), "Play", new[] { typeof(SoundCtrl.PlaySetting) });
         Watch(typeof(SoundCtrl), "Execute");
+        Watch(typeof(SoundCtrl), "InitalizeAnalyzer");
+        Watch(typeof(SoundCtrl), "AttachAnalyzerToExPlayer");
+        WatchAll(AccessTools.Field(typeof(MusicSelectMonitor), "_genreTabController")?.FieldType, "Initialize", "GenreTab.Initialize");
+        WatchAll(AccessTools.Field(typeof(MusicSelectMonitor), "_connectMatchingController")?.FieldType, "Initialize", "ConnectMatching.Initialize");
         Watch(typeof(MovieController), "CreateMoviePlayer");
         Watch(typeof(MovieController), "SetMusicMovie");
         Watch(typeof(SpecialEffectManager), "Initialize");
@@ -157,6 +169,7 @@ internal static class StallProbe
 
     internal static void OnFrameBoundary()
     {
+        if (!_active) return;
         long now = Stopwatch.GetTimestamp();
         int gc0 = GC.CollectionCount(0);
         int gc2 = GC.CollectionCount(2);

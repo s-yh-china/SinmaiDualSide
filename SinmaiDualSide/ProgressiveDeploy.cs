@@ -59,6 +59,7 @@ internal static class ProgressiveDeploy
     private static readonly Dictionary<DaisyChainList, PendingFill> Active = new();
     private static readonly int[] FillOrder = { 5, 4, 6, 3, 7, 2, 8, 1, 9, 0, 10 };
     private static int _genreDeploys, _musicDeploys, _menuDeploys, _fastMenuInits;
+    internal static int LastWorkFrame { get; private set; } = -1;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
@@ -165,11 +166,15 @@ internal static class ProgressiveDeploy
     internal static void StepPending(DaisyChainList __instance)
     {
         if (__instance == null || !Active.TryGetValue(__instance, out var job)) return;
-        if (Time.frameCount <= job.DeferredFromFrame) return;
+        if (Time.frameCount <= job.DeferredFromFrame + 1) return;
 
-        // Fill strictly 1 card per frame so Canvas/TMP rebuild stays under 16ms.
+        // Fill strictly 1 card every 2nd frame so Unity Canvas/TMP rebuilds never stack back-to-back.
         if (job.Steps.Count > 0)
+        {
             job.Steps.Dequeue()();
+            job.DeferredFromFrame = Time.frameCount;
+            LastWorkFrame = Time.frameCount;
+        }
 
         if (job.Steps.Count == 0)
             Active.Remove(__instance);
@@ -249,6 +254,7 @@ internal static class ProgressiveDeploy
         FillOne(5, false);
         __instance.Positioning(true, isAnimation);
         __instance.IsListEnable = true;
+        LastWorkFrame = Time.frameCount;
 
         var queue = new Queue<Action>(10);
         for (int k = 1; k < FillOrder.Length; k++)
@@ -336,6 +342,7 @@ internal static class ProgressiveDeploy
         FillOne(5, false);
         __instance.Positioning(true, isAnimation);
         __instance.IsListEnable = true;
+        LastWorkFrame = Time.frameCount;
 
         var queue = new Queue<Action>(10);
         for (int k = 1; k < FillOrder.Length; k++)
@@ -441,6 +448,7 @@ internal static class ProgressiveDeploy
         // Frame 0: fill center card (spot 5); remaining cards fill 1 per frame outward from center.
         FillMenuCard(5, false);
         __instance.IsListEnable = true;
+        LastWorkFrame = Time.frameCount;
 
         var queue = new Queue<Action>(6);
         for (int k = 1; k < FillOrder.Length; k++)

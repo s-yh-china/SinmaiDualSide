@@ -143,10 +143,11 @@ internal static class PreparedCards
     private static bool IsChainVisible(DaisyChainList list) =>
         list != null && list.gameObject.activeInHierarchy && list.transform.localScale != Vector3.zero && list.IsListEnable;
 
-    // Progressively activates 1 hidden standby card per frame (Genre -> Music -> Menu) off-scale so first Deploy never stalls.
+    // Progressively activates 1 hidden standby card every 2nd calm frame (Genre -> Music -> Menu) off-scale without colliding with ProgressiveDeploy.
     private static void StepWarmActiveCards(MusicSelectMonitor __instance)
     {
         if (!DualSide.Seeded || __instance == null || !__instance.IsActive()) return;
+        if (ProgressiveDeploy.LastWorkFrame == Time.frameCount || Time.unscaledDeltaTime > 0.017f || (Time.frameCount & 1) != 0) return;
         var genreList = _monGenreListField?.GetValue(__instance) as DaisyChainList;
         var musicList = _monMusicListField?.GetValue(__instance) as DaisyChainList;
         var menuList = _monMenuListField?.GetValue(__instance) as MenuChainList;

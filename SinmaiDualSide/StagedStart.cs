@@ -363,15 +363,24 @@ internal static class StagedStart
         }
     }
 
+    // Holds off StagedStart steps on any frame where an outgoing process is queued for OnRelease in LateUpdate.
+    private static bool HasPendingRelease(LinkedList<ProcessManager.ProcessControle> list)
+    {
+        for (var n = list.First; n != null; n = n.Next)
+            if (n.Value.State == ProcessManager.ProcessState.Released) return true;
+        return false;
+    }
+
     private static void BeforeProcessManagerUpdate(ProcessManager __instance)
     {
         if (!DualSide.Seeded || DualSide.Current is not (0 or 1)) return;
         var list = ProcessListRef(__instance);
         if (list == null) return;
 
-        // Advance active staged job by 1 micro-step this frame.
+        // Advance active staged job by 1 micro-step this frame (skip if an OnRelease is pending in LateUpdate).
         if (ActiveJobs.TryGetValue(__instance, out var job))
         {
+            if (HasPendingRelease(list)) return;
             if (job.Control == null || job.Control.State == ProcessManager.ProcessState.Released)
             {
                 CleanupJob(job);
@@ -629,11 +638,11 @@ internal static class StagedStart
         if (MsDiffCtrlField?.GetValue(activeMon) is DifficultyContoroller diffCtrl) diffCtrl.Initialize(side, false);
         yield return true;
 
-        const int prefabsPerFrame = 3;
+        // Steps 10..29: instantiate 1 MusicSelectMonitor sub-prefab per frame so no frame exceeds 16ms.
         for (int i = 0; i < MsSubPrefabs.Length; i++)
         {
             InstantiateMsSubPrefab(activeMon, proc, side, MsSubPrefabs[i]);
-            if ((i + 1) % prefabsPerFrame == 0) yield return true;
+            yield return true;
         }
 
         if (activeMon.IsActive()) MechaManager.LedIf[side].ButtonLedReset();
