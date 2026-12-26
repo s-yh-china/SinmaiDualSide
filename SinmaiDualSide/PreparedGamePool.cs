@@ -20,7 +20,9 @@ namespace SinmaiDualSide;
 internal static class PreparedGamePool
 {
     private const double PoolFrameBudgetMs = 3.5;
+    private const double InSongFrameBudgetMs = 0.8;
     private const int MaxPoolItemsPerFrame = 48;
+    private const int MaxInSongItemsPerFrame = 4;
     private static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
 
     private sealed class Entry
@@ -149,15 +151,15 @@ internal static class PreparedGamePool
             int tap = (int)u.Option.TapDesign;
             int hold = (int)u.Option.HoldDesign;
             if (GameParticleContainer.TapEffect != null && tap >= 0 && tap < GameParticleContainer.TapEffect.Length)
-                Register(GameParticleContainer.TapEffect[tap], 84);
+                Register(GameParticleContainer.TapEffect[tap], 126);
             if (GameParticleContainer.TapExEffect != null && tap >= 0 && tap < GameParticleContainer.TapExEffect.Length)
-                Register(GameParticleContainer.TapExEffect[tap], 84);
+                Register(GameParticleContainer.TapExEffect[tap], 126);
             if (GameParticleContainer.BreakEffect != null && tap >= 0 && tap < GameParticleContainer.BreakEffect.Length)
-                Register(GameParticleContainer.BreakEffect[tap], 84);
+                Register(GameParticleContainer.BreakEffect[tap], 126);
             if (GameParticleContainer.HoldEffect != null && hold >= 0 && hold < GameParticleContainer.HoldEffect.Length)
-                Register(GameParticleContainer.HoldEffect[hold], 84);
+                Register(GameParticleContainer.HoldEffect[hold], 126);
             if (GameParticleContainer.HoldReleaseEffect != null && hold >= 0 && hold < GameParticleContainer.HoldReleaseEffect.Length)
-                Register(GameParticleContainer.HoldReleaseEffect[hold], 84);
+                Register(GameParticleContainer.HoldReleaseEffect[hold], 126);
         }
     }
 
@@ -207,7 +209,7 @@ internal static class PreparedGamePool
         {
             var ctrlField = AccessTools.Field(typeof(GameMonitor), "GameContrullerPrefub");
             if (ctrlField?.GetValue(gm) is GameObject ctrlPrefab)
-                Register(ctrlPrefab, 3, isMonitor: false);
+                Register(ctrlPrefab, 4, isMonitor: false);
         }
     }
 
@@ -219,68 +221,72 @@ internal static class PreparedGamePool
         _gameNotesRegistered = true;
         EnsureStaging();
 
-        // Launcher / judge / effect prefabs (2 songs worth of standby capacity).
-        Register(GameNotePrefabContainer.NoteLauncher, 16);
-        Register(GameNotePrefabContainer.TouchBLauncher, 16);
-        Register(GameNotePrefabContainer.TouchELauncher, 16);
-        Register(GameNotePrefabContainer.TouchALauncher, 16);
-        Register(GameNotePrefabContainer.TouchDLauncher, 16);
-        Register(GameNotePrefabContainer.TouchCLauncher, 2);
-        Register(GameNotePrefabContainer.SlideLauncher, 2);
-        Register(GameNotePrefabContainer.TouchEffect, 82);
-        Register(GameNotePrefabContainer.JudgeGrade, 16);
-        Register(GameNotePrefabContainer.TouchJudgeGrade, 66);
-        Register(GameNotePrefabContainer.TouchReserve, 66);
-        Register(GameNotePrefabContainer.TrackSkip, 2);
+        // Launcher / judge / effect prefabs (3 songs worth of standby capacity).
+        Register(GameNotePrefabContainer.NoteLauncher, 24);
+        Register(GameNotePrefabContainer.TouchBLauncher, 24);
+        Register(GameNotePrefabContainer.TouchELauncher, 24);
+        Register(GameNotePrefabContainer.TouchALauncher, 24);
+        Register(GameNotePrefabContainer.TouchDLauncher, 24);
+        Register(GameNotePrefabContainer.TouchCLauncher, 3);
+        Register(GameNotePrefabContainer.SlideLauncher, 3);
+        Register(GameNotePrefabContainer.TouchEffect, 124);
+        Register(GameNotePrefabContainer.JudgeGrade, 24);
+        Register(GameNotePrefabContainer.TouchJudgeGrade, 100);
+        Register(GameNotePrefabContainer.TouchReserve, 100);
+        Register(GameNotePrefabContainer.TrackSkip, 3);
 
-        // Note pool prefabs (sized to cover AquaMai ExtendNotesPool +128 per note type across 2 songs).
-        Register(GameNotePrefabContainer.Tap, 384);
-        Register(GameNotePrefabContainer.Hold, 384);
-        Register(GameNotePrefabContainer.BreakHold, 384);
-        Register(GameNotePrefabContainer.Star, 384);
-        Register(GameNotePrefabContainer.BreakStar, 384);
-        Register(GameNotePrefabContainer.Break, 384);
-        Register(GameNotePrefabContainer.TouchTapB, 384);
-        Register(GameNotePrefabContainer.TouchHoldC, 384);
-        Register(GameNotePrefabContainer.TouchTapC, 256);
-        Register(GameNotePrefabContainer.Slide, 256);
-        Register(GameNotePrefabContainer.SlideFan, 144);
-        Register(GameNotePrefabContainer.SlideJudge, 256);
-        Register(GameNotePrefabContainer.Guide, 512);
-        Register(GameNotePrefabContainer.BarGuide, 256);
+        // Note pool prefabs (3 songs worth of standby capacity).
+        Register(GameNotePrefabContainer.Tap, 240);
+        Register(GameNotePrefabContainer.Hold, 240);
+        Register(GameNotePrefabContainer.BreakHold, 240);
+        Register(GameNotePrefabContainer.Star, 240);
+        Register(GameNotePrefabContainer.BreakStar, 240);
+        Register(GameNotePrefabContainer.Break, 240);
+        Register(GameNotePrefabContainer.TouchTapB, 240);
+        Register(GameNotePrefabContainer.TouchHoldC, 240);
+        Register(GameNotePrefabContainer.TouchTapC, 48);
+        Register(GameNotePrefabContainer.Slide, 96);
+        Register(GameNotePrefabContainer.SlideFan, 24);
+        Register(GameNotePrefabContainer.SlideJudge, 72);
+        Register(GameNotePrefabContainer.Guide, 384);
+        Register(GameNotePrefabContainer.BarGuide, 48);
         Register(GameNotePrefabContainer.Arrow, 1600);
         Register(GameNotePrefabContainer.BreakArrow, 1600);
 
         // Particle prefabs instantiated 41x7=287 times inside TouchEffect.SetUpParticle.
         if (GameParticleContainer.TouchEffect == null) GameParticleContainer.Initialize();
-        Register(GameParticleContainer.TouchEffect, 84);
-        Register(GameParticleContainer.CenterEffect, 84);
+        Register(GameParticleContainer.TouchEffect, 126);
+        Register(GameParticleContainer.CenterEffect, 126);
         if (GameParticleContainer.TapEffect != null && GameParticleContainer.TapEffect.Length > 0)
-            Register(GameParticleContainer.TapEffect[0], 84);
+            Register(GameParticleContainer.TapEffect[0], 126);
         if (GameParticleContainer.TapExEffect != null && GameParticleContainer.TapExEffect.Length > 0)
-            Register(GameParticleContainer.TapExEffect[0], 84);
+            Register(GameParticleContainer.TapExEffect[0], 126);
         if (GameParticleContainer.BreakEffect != null && GameParticleContainer.BreakEffect.Length > 0)
-            Register(GameParticleContainer.BreakEffect[0], 84);
+            Register(GameParticleContainer.BreakEffect[0], 126);
         if (GameParticleContainer.HoldEffect != null && GameParticleContainer.HoldEffect.Length > 0)
-            Register(GameParticleContainer.HoldEffect[0], 84);
+            Register(GameParticleContainer.HoldEffect[0], 126);
         if (GameParticleContainer.HoldReleaseEffect != null && GameParticleContainer.HoldReleaseEffect.Length > 0)
-            Register(GameParticleContainer.HoldReleaseEffect[0], 84);
+            Register(GameParticleContainer.HoldReleaseEffect[0], 126);
 
         MelonLogger.Msg($"[DualSide] PreparedGamePool armed: {Order.Count} prefabs");
     }
 
-    internal static void StepWarmup()
+    internal static void StepWarmup(bool inSong = false)
     {
-        if (Order.Count == 0 || _staging == null || Time.unscaledDeltaTime > 0.018f) return;
+        float maxDelta = inSong ? 0.0145f : 0.018f;
+        if (Order.Count == 0 || _staging == null || Time.unscaledDeltaTime > maxDelta) return;
 
+        double budgetMs = inSong ? InSongFrameBudgetMs : PoolFrameBudgetMs;
+        int maxItems = inSong ? MaxInSongItemsPerFrame : MaxPoolItemsPerFrame;
         long start = Stopwatch.GetTimestamp();
         int made = 0;
         int checkedCount = 0;
-        while (checkedCount < Order.Count && made < MaxPoolItemsPerFrame)
+        while (checkedCount < Order.Count && made < maxItems)
         {
             var entry = Order[_cursor++ % Order.Count];
             checkedCount++;
             if (entry.Prefab == null || entry.Ready.Count >= entry.TargetCount) continue;
+            if (inSong && entry.IsMonitor) continue;
 
             // Monitors are heavier; create at most 1 per calm frame and stop immediately after.
             if (entry.IsMonitor && made > 0) break;
@@ -301,7 +307,7 @@ internal static class PreparedGamePool
                 entry.TargetCount = 0;
             }
 
-            if ((Stopwatch.GetTimestamp() - start) * MsPerTick >= PoolFrameBudgetMs) break;
+            if ((Stopwatch.GetTimestamp() - start) * MsPerTick >= budgetMs) break;
         }
     }
 

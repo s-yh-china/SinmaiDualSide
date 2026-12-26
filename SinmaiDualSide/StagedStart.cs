@@ -84,8 +84,16 @@ internal static class StagedStart
 
     private static readonly FieldInfo MsFreedomPrefabField = AccessTools.Field(typeof(MusicSelectMonitor), "_originalFreedomModeTimeUp");
     private static readonly FieldInfo MsFreedomAnimField = AccessTools.Field(typeof(MusicSelectMonitor), "_freedomModeTimeUpAnimator");
-    private static readonly FieldInfo MspCatSortField = AccessTools.Field(typeof(MusicSelectProcess), "_categorySortSetting");
-    private static readonly FieldInfo MspMusicSortField = AccessTools.Field(typeof(MusicSelectProcess), "_musicSortSetting");
+    private static readonly FieldInfo MsMissionWinPrefabField = AccessTools.Field(typeof(MusicSelectMonitor), "_missionWindowPrefab");
+    private static readonly FieldInfo MsMissionWinParentField = AccessTools.Field(typeof(MusicSelectMonitor), "_missionWindowParent");
+    private static readonly FieldInfo MsMissionWinField = AccessTools.Field(typeof(MusicSelectMonitor), "_missionWindow");
+    private static readonly FieldInfo MsMissionWinUiField = AccessTools.Field(typeof(MusicSelectMonitor), "_missionWindowUI");
+    private static readonly FieldInfo MsMissionWinAnimField = AccessTools.Field(typeof(MusicSelectMonitor), "_missionWindowAnim");
+    private static readonly FieldInfo MsMissionBtnPrefabField = AccessTools.Field(typeof(MusicSelectMonitor), "_missionWindowOpenButtonPrefab");
+    private static readonly FieldInfo MsMissionBtnParentField = AccessTools.Field(typeof(MusicSelectMonitor), "_missionWindowOpenButtonParent");
+    private static readonly FieldInfo MsMissionBtnUiField = AccessTools.Field(typeof(MusicSelectMonitor), "_missionWindowOpenButtonUI");
+    private static readonly FieldInfo MsIsActiveMissionField = AccessTools.Field(typeof(MusicSelectMonitor), "_isActiveMission");
+    private static readonly MethodInfo MsSetMissionAnimMethod = AccessTools.Method(typeof(MusicSelectMonitor), "SetMissionWindowAnim", new[] { typeof(string) });
 
     private static readonly Dictionary<ProcessManager, Job> ActiveJobs = new();
     private static readonly HashSet<ProcessBase> ReadyToStart = new();
@@ -95,12 +103,11 @@ internal static class StagedStart
     private static readonly HashSet<TrackStartMonitor> DoneTrackStartInit = new();
     private static readonly HashSet<ResultMonitor> DoneResultInit = new();
     private static readonly HashSet<MusicSelectMonitor> DoneMsSetData = new();
+    private static readonly HashSet<MusicSelectMonitor> DoneMsMissionInit = new();
     private static readonly HashSet<DaisyChainList> DoneAdvancedInit = new();
     private static readonly HashSet<int> PreNotesScoreSides = new();
     private static readonly Dictionary<GameProcess, (float Since, bool Logged)> InitWatch = new();
-
-    private static MusicSelectProcess _cachedSortProc;
-    private static object _cachedSortCat, _cachedSortMusic, _cachedSortResult;
+    private static bool _suppressMissionInit;
 
     private static readonly Dictionary<ResultProcess, (int Frame, List<Action> List)> DeferredResultActions = new();
     private static readonly Dictionary<MusicSelectProcess, (int Frame, List<Action> List)> DeferredMusicStartSeqs = new();
@@ -151,13 +158,12 @@ internal static class StagedStart
             if (m != null) h.Patch(m, prefix: skipAdv);
         }
 
-        var catSort = AccessTools.Method(typeof(MusicSelectProcess), "CategoryTabSort");
-        if (catSort != null)
-        {
-            h.Patch(catSort,
-                prefix: new HarmonyMethod(typeof(StagedStart), nameof(ReuseCachedCategorySort)),
-                postfix: new HarmonyMethod(typeof(StagedStart), nameof(StoreCachedCategorySort)));
-        }
+        h.Patch(AccessTools.Method(typeof(MusicSelectMonitor), nameof(MusicSelectMonitor.Initialize), new[] { typeof(int), typeof(bool) }),
+            prefix: new HarmonyMethod(typeof(StagedStart), nameof(BeforeMsMonitorInit)),
+            finalizer: new HarmonyMethod(typeof(StagedStart), nameof(AfterMsMonitorInit)));
+        var isActiveMission = AccessTools.Method(typeof(UserData), nameof(UserData.IsActiveMission), Type.EmptyTypes);
+        if (isActiveMission != null)
+            h.Patch(isActiveMission, prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneMsMission)));
 
         // Defer ResultMonitor.SetStartData and TimelineInterpretation to the first frames of ResultProcess.OnUpdate (still behind FadeProcess).
         h.Patch(AccessTools.Method(typeof(ResultProcess), "OnStart", Type.EmptyTypes),
@@ -298,29 +304,25 @@ internal static class StagedStart
         return side < 0 || !PreNotesScoreSides.Remove(side);
     }
 
-    private static bool ReuseCachedCategorySort(MusicSelectProcess __instance, ref object __result)
+    private static void BeforeMsMonitorInit(MusicSelectMonitor __instance)
     {
-        if (!ReferenceEquals(_activeOnStartProcess, __instance) || !ReferenceEquals(_cachedSortProc, __instance) || _cachedSortResult == null)
-            return true;
-        if (Equals(MspCatSortField?.GetValue(__instance), _cachedSortCat) && Equals(MspMusicSortField?.GetValue(__instance), _cachedSortMusic))
-        {
-            __result = _cachedSortResult;
-            return false;
-        }
-        return true;
+        if (__instance != null && DoneMsMissionInit.Remove(__instance))
+            _suppressMissionInit = true;
     }
 
-    private static void StoreCachedCategorySort(MusicSelectProcess __instance, object __result)
+    private static void AfterMsMonitorInit() => _suppressMissionInit = false;
+
+    private static bool SkipDoneMsMission(ref bool __result)
     {
-        if (!ReferenceEquals(_activeOnStartProcess, __instance) || __result == null) return;
-        _cachedSortProc = __instance;
-        _cachedSortCat = MspCatSortField?.GetValue(__instance);
-        _cachedSortMusic = MspMusicSortField?.GetValue(__instance);
-        _cachedSortResult = __result;
+        if (!_suppressMissionInit) return true;
+        __result = false;
+        return false;
     }
 
     private static void EnterTrackedOnStart(ProcessBase __instance)
     {
+        if (__instance is MusicSelectProcess)
+            PreparedGamePool.WarmPlayerParticles();
         if (DualSide.Seeded && DualSide.Current is 0 or 1 && DualSide.InSong(1 - DualSide.Current))
             _activeOnStartProcess = __instance;
     }
@@ -328,8 +330,6 @@ internal static class StagedStart
     private static void ExitTrackedOnStart()
     {
         _activeOnStartProcess = null;
-        _cachedSortProc = null;
-        _cachedSortResult = null;
     }
 
     private static bool DeferResultSetStartData(ResultMonitor __instance, Animator clearRankOriginal, MusicClearrankID clearRank, int difficulty, ResultProcess.ResultScoreViewType resultScoreViewType, bool isSingle, bool isClear, int naviCharaID, bool isUtage)
@@ -621,18 +621,18 @@ internal static class StagedStart
         var activeMon = (side == 0 ? left : right).GetComponent<MusicSelectMonitor>();
         if (activeMon == null || !Singleton<UserDataManager>.Instance.GetUserData(side).IsEntry) yield break;
 
-        // Steps 2..9: initialize each DaisyChainList across 2 frames (6 cards per frame).
-        var lists = new[]
+        // Steps 2..N: initialize and wake each DaisyChainList incrementally behind the curtain so first Deploy does not spike.
+        var chainSpecs = new (DaisyChainList List, int PerStep, int MaxWake)[]
         {
-            MsMusicListField?.GetValue(activeMon) as DaisyChainList,
-            MsNormalListField?.GetValue(activeMon) as DaisyChainList,
-            MsMenuListField?.GetValue(activeMon) as DaisyChainList,
-            MsGenreListField?.GetValue(activeMon) as DaisyChainList,
+            (MsMusicListField?.GetValue(activeMon) as DaisyChainList, 2, 11),
+            (MsNormalListField?.GetValue(activeMon) as DaisyChainList, 3, 11),
+            (MsMenuListField?.GetValue(activeMon) as DaisyChainList, 1, 6),
+            (MsGenreListField?.GetValue(activeMon) as DaisyChainList, 3, 11),
         };
-        foreach (var list in lists)
+        foreach (var spec in chainSpecs)
         {
-            if (list == null) continue;
-            while (!PreparedCards.InitChainStep(list, 6)) yield return true;
+            if (spec.List == null) continue;
+            while (!PreparedCards.InitChainStep(spec.List, spec.PerStep, spec.MaxWake)) yield return true;
             yield return true;
         }
 
@@ -664,15 +664,41 @@ internal static class StagedStart
         yield return true;
 
         // Pre-run AdvancedInitialize on all 4 chains (caches ~60 sprite loads off MusicSelectProcess.OnStart).
-        foreach (var list in lists)
+        foreach (var spec in chainSpecs)
         {
-            if (list is Monitor.MusicSelect.ChainList.MusicSelectDaisyChainList msList)
+            if (spec.List is Monitor.MusicSelect.ChainList.MusicSelectDaisyChainList msList)
             {
                 msList.AdvancedInitialize(proc, box.assetManager, side);
                 DoneAdvancedInit.Add(msList);
             }
         }
         yield return true;
+
+        // Pre-instantiate MissionWindow and OpenButton (1 prefab/frame) for logged-in accounts with active missions.
+        var ud = Singleton<UserDataManager>.Instance.GetUserData(side);
+        if (ud != null && ud.IsActiveMission()
+            && MsMissionWinPrefabField?.GetValue(activeMon) is GameObject mPref
+            && MsMissionWinParentField?.GetValue(activeMon) is GameObject mPar
+            && MsMissionBtnPrefabField?.GetValue(activeMon) is GameObject bPref
+            && MsMissionBtnParentField?.GetValue(activeMon) is GameObject bPar)
+        {
+            var mw = Object.Instantiate(mPref, mPar.transform);
+            MsMissionWinField?.SetValue(activeMon, mw);
+            var mwUi = mw.GetComponent<MissionWindowUI>();
+            MsMissionWinUiField?.SetValue(activeMon, mwUi);
+            MsMissionWinAnimField?.SetValue(activeMon, mw.GetComponent<Animator>());
+            mwUi?.Initialize(side);
+            yield return true;
+
+            var mb = Object.Instantiate(bPref, bPar.transform);
+            var mbUi = mb.GetComponent<MissionWindowOpenButtonUI>();
+            MsMissionBtnUiField?.SetValue(activeMon, mbUi);
+            mbUi?.Initialize();
+            MsSetMissionAnimMethod?.Invoke(activeMon, new object[] { "Out" });
+            MsIsActiveMissionField?.SetValue(activeMon, true);
+            DoneMsMissionInit.Add(activeMon);
+            yield return true;
+        }
 
         // Pre-instantiate RivalDataObject and NationalDataObject on 1 prefab per frame (both seats so Monitor.Initialize does zero Instantiate).
         var hiddenMon = (side == 0 ? right : left).GetComponent<MusicSelectMonitor>();

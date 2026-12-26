@@ -285,7 +285,12 @@ internal static class DualSide
             FlushPendingCleanup();
             DeferredDestroy.StepCleanup();
             PreparedCards.StepDualPool();
-            PreparedGamePool.StepWarmup();
+            PreparedGamePool.StepWarmup(inSong: false);
+        }
+        else
+        {
+            // Keep note/particle pools gently topped up on fast frames so back-to-back songs never run dry.
+            PreparedGamePool.StepWarmup(inSong: true);
         }
         if (!Seeded) { Choice(); return; }
         Hitches.Frame(Time.unscaledDeltaTime * 1000f);
@@ -725,9 +730,24 @@ internal static class DualSide
         _heapAfter = GC.GetTotalMemory(false);
     }
 
+    private const long IdleCleanupThreshold = 400L << 20;
+
     private static void FlushPendingCleanup()
     {
-        if (!_pendingCleanup || Seeded || GarbageCollector.GCMode == GarbageCollector.Mode.Disabled) return;
+        if (!_pendingCleanup || GarbageCollector.GCMode == GarbageCollector.Mode.Disabled) return;
+        if (Seeded)
+        {
+            if (InSong(0) || InSong(1)) return;
+            if (Time.unscaledTime - _lastCleanupAt < 15f) return;
+            if (GC.GetTotalMemory(false) - _heapAfter < IdleCleanupThreshold) return;
+            // While split, only collect managed garbage; skip UnloadUnusedAssets so decoded AssetBundle textures stay resident.
+            _pendingCleanup = false;
+            _lastCleanupAt = Time.unscaledTime;
+            GC.Collect();
+            _heapAfter = GC.GetTotalMemory(false);
+            MelonLogger.Msg($"[DualSide] Idle split GC ({_heapAfter >> 20} MB)");
+            return;
+        }
         if (Time.unscaledTime - _lastCleanupAt < 2f) return;
         _pendingCleanup = false;
         _lastCleanupAt = Time.unscaledTime;

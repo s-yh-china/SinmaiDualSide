@@ -1,8 +1,12 @@
 using System;
 using System.Collections;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using HarmonyLib;
 using MAI2.Util;
 using Manager;
+using MelonLoader;
 using Type = System.Type;
 using Player = Manager.SoundManager.PlayerID;
 using Acb = Manager.SoundManager.AcbID;
@@ -44,6 +48,158 @@ internal static class SideSound
         Pre(ctrl, "Play", nameof(OwnMaster));
         foreach (string name in new[] { "SetMasterVolume", "ResetMasterVolume" })
             h.Patch(AccessTools.Method(ctrl, name), postfix: new HarmonyMethod(typeof(SideSound), nameof(KeepMaster)));
+
+        // Patch Mai2.acf Preview category CueLimit=1 -> none so both sides can preview songs simultaneously.
+        h.Patch(AccessTools.Method(typeof(CriAtomEx), nameof(CriAtomEx.RegisterAcf), new[] { typeof(CriFsBinder), typeof(string) }),
+            prefix: new HarmonyMethod(typeof(SideSound), nameof(PatchAcfFile)) { priority = Priority.Low });
+        h.Patch(AccessTools.Method(typeof(CriAtomEx), nameof(CriAtomEx.RegisterAcf), new[] { typeof(byte[]) }),
+            prefix: new HarmonyMethod(typeof(SideSound), nameof(PatchAcfData)) { priority = Priority.Low });
+    }
+
+    private static bool _patchingAcf;
+    private static byte[] _patchedAcfBytes;
+    private static GCHandle _pinnedAcf;
+
+    private static bool PatchAcfFile(CriFsBinder binder, string acfPath)
+    {
+        if (_patchingAcf || binder != null || string.IsNullOrEmpty(acfPath) || !File.Exists(acfPath)) return true;
+        try
+        {
+            var bytes = File.ReadAllBytes(acfPath);
+            if (!TryDisablePreviewCueLimit(bytes)) return true;
+            // CRIWARE retains the raw pointer passed to RegisterAcf(byte[]); keep it rooted and pinned for the process lifetime.
+            if (_pinnedAcf.IsAllocated) _pinnedAcf.Free();
+            _patchedAcfBytes = bytes;
+            _pinnedAcf = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+            _patchingAcf = true;
+            try { CriAtomEx.RegisterAcf(bytes); }
+            finally { _patchingAcf = false; }
+            MelonLogger.Msg("[DualSide] Patched ACF Preview category cue limit");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            MelonLogger.Warning($"[DualSide] ACF patch failed ({acfPath}): {ex.Message}");
+            return true;
+        }
+    }
+
+    private static bool PatchAcfData(byte[] acfData)
+    {
+        if (_patchingAcf || acfData == null) return true;
+        try
+        {
+            if (TryDisablePreviewCueLimit(acfData))
+            {
+                if (_pinnedAcf.IsAllocated) _pinnedAcf.Free();
+                _patchedAcfBytes = acfData;
+                _pinnedAcf = GCHandle.Alloc(acfData, GCHandleType.Pinned);
+                MelonLogger.Msg("[DualSide] Patched ACF Preview category cue limit (memory)");
+            }
+        }
+        catch (Exception ex)
+        {
+            MelonLogger.Warning($"[DualSide] ACF memory patch failed: {ex.Message}");
+        }
+        return true;
+    }
+
+    // Clears CategoryTable[Id=1 (Preview)].CommandIndex (0 -> 0xFFFF) in CRI @UTF ACF data.
+    private static bool TryDisablePreviewCueLimit(byte[] data)
+    {
+        if (data == null || data.Length < 32) return false;
+        if (data[0] != '@' || data[1] != 'U' || data[2] != 'T' || data[3] != 'F') return false;
+
+        int b = 8;
+        int rowsOff = ReadU16(data, b + 2);
+        int strOff = ReadI32(data, b + 4);
+        int dataOff = ReadI32(data, b + 8);
+        int numCols = ReadU16(data, b + 16);
+        int numRows = ReadI32(data, b + 20);
+        if (numRows < 1) return false;
+
+        int p = b + 24;
+        int rp = b + rowsOff;
+        int catOff = -1;
+        for (int i = 0; i < numCols; i++)
+        {
+            byte flags = data[p++];
+            int ct = flags & 0x0F, st = flags & 0xF0;
+            int nameOff = ReadI32(data, p); p += 4;
+            int sz = UtfColSize(ct);
+            if (sz < 0) return false;
+            if (st == 0x30) { p += sz; }
+            else if (st == 0x50)
+            {
+                if (ct == 11 && ReadCString(data, b + strOff + nameOff) == "CategoryTable")
+                    catOff = b + dataOff + ReadI32(data, rp);
+                rp += sz;
+            }
+        }
+        if (catOff < 0 || catOff + 32 > data.Length) return false;
+        if (data[catOff] != '@' || data[catOff + 1] != 'U' || data[catOff + 2] != 'T' || data[catOff + 3] != 'F') return false;
+
+        int cb = catOff + 8;
+        int cRowsOff = ReadU16(data, cb + 2);
+        int cStrOff = ReadI32(data, cb + 4);
+        int cNumCols = ReadU16(data, cb + 16);
+        int cRowLen = ReadU16(data, cb + 18);
+        int cNumRows = ReadI32(data, cb + 20);
+
+        int cp = cb + 24;
+        int idColOffset = -1, cmdColOffset = -1;
+        int rowCursor = 0;
+        for (int i = 0; i < cNumCols; i++)
+        {
+            byte flags = data[cp++];
+            int ct = flags & 0x0F, st = flags & 0xF0;
+            int nameOff = ReadI32(data, cp); cp += 4;
+            int sz = UtfColSize(ct);
+            if (sz < 0) return false;
+            if (st == 0x30) { cp += sz; }
+            else if (st == 0x50)
+            {
+                string colName = ReadCString(data, cb + cStrOff + nameOff);
+                if (colName == "Id" && ct == 4) idColOffset = rowCursor;
+                else if (colName == "CommandIndex" && ct == 2) cmdColOffset = rowCursor;
+                rowCursor += sz;
+            }
+        }
+        if (idColOffset < 0 || cmdColOffset < 0) return false;
+
+        for (int r = 0; r < cNumRows; r++)
+        {
+            int rowStart = cb + cRowsOff + r * cRowLen;
+            if (rowStart + cRowLen > data.Length) break;
+            if (ReadI32(data, rowStart + idColOffset) == 1)
+            {
+                int cmdPos = rowStart + cmdColOffset;
+                if (ReadU16(data, cmdPos) == 0xFFFF) return false;
+                data[cmdPos] = 0xFF;
+                data[cmdPos + 1] = 0xFF;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int UtfColSize(int ct) => ct switch
+    {
+        0 or 1 => 1,
+        2 or 3 => 2,
+        4 or 5 or 8 or 10 => 4,
+        6 or 7 or 9 or 11 => 8,
+        _ => -1,
+    };
+
+    private static int ReadU16(byte[] d, int o) => (d[o] << 8) | d[o + 1];
+    private static int ReadI32(byte[] d, int o) => (d[o] << 24) | (d[o + 1] << 16) | (d[o + 2] << 8) | d[o + 3];
+
+    private static string ReadCString(byte[] d, int o)
+    {
+        int end = o;
+        while (end < d.Length && d[end] != 0) end++;
+        return Encoding.ASCII.GetString(d, o, end - o);
     }
 
     internal static void Split(bool split)

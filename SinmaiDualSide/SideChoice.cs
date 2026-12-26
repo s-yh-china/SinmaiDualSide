@@ -83,7 +83,8 @@ internal static class SideChoice
         for (int player = 0; player < 2; player++)
         {
             bool here = _sameCredit && select[player] != null && Choosing(select[player], player);
-            Show(player, select[player], !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait);
+            var offer = !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
+            As(player, () => Show(player, select[player], offer));
             if (!here || _curtain != null || !Touched(player)) continue;
             SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, player);
             if (!even) continue;
@@ -195,9 +196,10 @@ internal static class SideChoice
         var monitor = select != null ? select.MonitorArray[player] : null;
         var plate = Plates[player];
         if (monitor == null) { plate?.Hide(); return; }
+        bool freedom = GameManager.IsFreedomMode && GameManager.IsFreedomCountDown && GameManager.GetFreedomModeMSec() > 0;
         if (plate == null || plate.Monitor != monitor)
         {
-            if (offer == Offer.None) return;
+            if (offer == Offer.None && !freedom) return;
             plate = Plates[player] = new Plate(monitor);
         }
         plate.Show(offer);
@@ -223,7 +225,8 @@ internal static class SideChoice
     private static Font ClockFont()
     {
         if (_clockFont != null) return _clockFont;
-        _clockFont = Font.CreateDynamicFontFromOSFont(new[] { "Bahnschrift", "Segoe UI", "Arial" }, 42);
+        // Prefer Arial over variable-font Bahnschrift so Unity Text MiddleCenter aligns cap-height optically in the pill.
+        _clockFont = Font.CreateDynamicFontFromOSFont(new[] { "Arial", "Segoe UI", "Bahnschrift" }, 42);
         _clockFont.hideFlags = HideFlags.HideAndDontSave;
         return _clockFont;
     }
@@ -231,6 +234,10 @@ internal static class SideChoice
     private sealed class Plate
     {
         private const float AtY = -352f, ClockY = -480f;
+        private static readonly Color32 NormalClockColor = new(255, 255, 255, 255);
+        private static readonly Color32 OneMinuteClockColor = new(255, 178, 56, 255);
+        private static readonly Color32 TenSecondClockColor = new(255, 72, 72, 255);
+
         internal readonly MusicSelectMonitor Monitor;
         private readonly GameObject _root, _clock;
         private readonly Image _face;
@@ -254,14 +261,20 @@ internal static class SideChoice
             var pill = _clock.AddComponent<Image>();
             pill.color = new Color32(58, 16, 110, 235);
             pill.raycastTarget = false;
-            ((RectTransform)_clock.transform).sizeDelta = new Vector2(150, 58);
-            _time = Child(_clock.transform, "Time", Vector2.zero).AddComponent<Text>();
+            ((RectTransform)_clock.transform).sizeDelta = new Vector2(176, 58);
+            var timeGo = Child(_clock.transform, "Time", new Vector2(0, 1f));
+            _time = timeGo.AddComponent<Text>();
             _time.font = ClockFont();
             _time.fontSize = 42;
             _time.fontStyle = FontStyle.Bold;
             _time.alignment = TextAnchor.MiddleCenter;
+            _time.horizontalOverflow = HorizontalWrapMode.Overflow;
+            _time.verticalOverflow = VerticalWrapMode.Overflow;
             _time.raycastTarget = false;
-            ((RectTransform)_time.transform).sizeDelta = new Vector2(150, 58);
+            var outline = timeGo.AddComponent<Outline>();
+            outline.effectColor = new Color32(18, 6, 36, 220);
+            outline.effectDistance = new Vector2(2f, -2f);
+            ((RectTransform)_time.transform).sizeDelta = new Vector2(176, 58);
         }
 
         private static GameObject Child(Transform parent, string name, Vector2 at)
@@ -278,24 +291,39 @@ internal static class SideChoice
 
         internal void Show(Offer offer)
         {
-            if (offer == Offer.None) { _offer = offer; Hide(); return; }
-            if (_offer != offer)
-            {
-                _offer = offer;
-                _since = Time.unscaledTime;
-                _face.sprite = Face(offer);
-                _face.SetNativeSize();
-            }
-            _root.SetActive(true);
-            float grown = Mathf.Clamp01((Time.unscaledTime - _since) / 0.18f);
-            _face.transform.localScale = Vector3.one * (0.7f + 0.3f * Mathf.Sin(grown * Mathf.PI * 0.62f) / Mathf.Sin(Mathf.PI * 0.62f));
             bool runs = GameManager.IsFreedomMode && GameManager.IsFreedomCountDown;
             long left = runs ? GameManager.GetFreedomModeMSec() : 0;
-            _clock.SetActive(left > 0);
-            int second = (int)(left / 1000);
+            bool showClock = left > 0;
+            bool showPlate = offer != Offer.None;
+            if (!showPlate && !showClock) { _offer = Offer.None; Hide(); return; }
+
+            _root.SetActive(true);
+            _face.gameObject.SetActive(showPlate);
+            if (showPlate)
+            {
+                if (_offer != offer)
+                {
+                    _offer = offer;
+                    _since = Time.unscaledTime;
+                    _face.sprite = Face(offer);
+                    _face.SetNativeSize();
+                }
+                float grown = Mathf.Clamp01((Time.unscaledTime - _since) / 0.18f);
+                _face.transform.localScale = Vector3.one * (0.7f + 0.3f * Mathf.Sin(grown * Mathf.PI * 0.62f) / Mathf.Sin(Mathf.PI * 0.62f));
+            }
+            else
+            {
+                _offer = Offer.None;
+            }
+
+            _clock.SetActive(showClock);
+            if (!showClock) return;
+            double totalSec = left * 0.001;
+            int second = (int)totalSec;
             if (second == _second) return;
             _second = second;
             _time.text = $"{second / 60}:{second % 60:00}";
+            _time.color = totalSec <= 11.0 ? TenSecondClockColor : totalSec <= 60.0 ? OneMinuteClockColor : NormalClockColor;
         }
     }
 }
