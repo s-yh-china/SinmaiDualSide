@@ -140,16 +140,30 @@ internal static class PreparedCards
         return cards.Count >= 11;
     }
 
-    // Progressively activates 1 hidden standby card per frame while browsing Genre/Music so first Deploy never stalls.
+    private static bool IsChainVisible(DaisyChainList list) =>
+        list != null && list.gameObject.activeInHierarchy && list.transform.localScale != Vector3.zero && list.IsListEnable;
+
+    // Progressively activates 1 hidden standby card per frame (Genre -> Music -> Menu) off-scale so first Deploy never stalls.
     private static void StepWarmActiveCards(MusicSelectMonitor __instance)
     {
         if (!DualSide.Seeded || __instance == null || !__instance.IsActive()) return;
+        var genreList = _monGenreListField?.GetValue(__instance) as DaisyChainList;
         var musicList = _monMusicListField?.GetValue(__instance) as DaisyChainList;
         var menuList = _monMenuListField?.GetValue(__instance) as MenuChainList;
-        var genreList = _monGenreListField?.GetValue(__instance) as DaisyChainList;
 
-        // While viewing Genre, wake 1 music card per frame off-scale (localScale=0 avoids any visual bleed).
-        if (genreList != null && genreList.gameObject.activeInHierarchy && musicList != null)
+        // First priority: wake Genre cards during the 0.5s PlayCoroutine fade-in before DeployGenreList runs.
+        if (genreList != null && !IsChainVisible(genreList))
+        {
+            if (!genreList.gameObject.activeSelf)
+            {
+                genreList.transform.localScale = Vector3.zero;
+                genreList.gameObject.SetActive(true);
+            }
+            if (WakeOneCard(genreList, 11, trimMenu: false)) return;
+        }
+
+        // Second priority: wake Music cards off-scale while browsing Genre.
+        if (musicList != null && !IsChainVisible(musicList))
         {
             if (!musicList.gameObject.activeSelf)
             {
@@ -159,8 +173,8 @@ internal static class PreparedCards
             if (WakeOneCard(musicList, 11, trimMenu: false)) return;
         }
 
-        // While viewing Music, wake 1 trimmed menu card per frame off-scale.
-        if (musicList != null && musicList.gameObject.activeInHierarchy && musicList.IsListEnable && menuList != null)
+        // Third priority: wake trimmed Menu cards off-scale while browsing Music.
+        if (menuList != null && !IsChainVisible(menuList))
         {
             if (!menuList.gameObject.activeSelf)
             {

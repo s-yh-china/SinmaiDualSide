@@ -107,6 +107,7 @@ internal static class StallProbe
         Watch(typeof(MusicSelectChainList), "DeployMusicList");
         Watch(typeof(GenreSelectChainList), "DeployGenreList");
         Watch(typeof(MenuChainList), "Deploy");
+        Watch(typeof(ProgressiveDeploy), "StepPending");
 
         Watch(typeof(TrackStartProcess), "OnStart");
         Watch(typeof(TrackStartProcess), "OnRelease");

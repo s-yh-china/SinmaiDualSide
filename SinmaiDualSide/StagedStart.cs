@@ -84,6 +84,8 @@ internal static class StagedStart
 
     private static readonly FieldInfo MsFreedomPrefabField = AccessTools.Field(typeof(MusicSelectMonitor), "_originalFreedomModeTimeUp");
     private static readonly FieldInfo MsFreedomAnimField = AccessTools.Field(typeof(MusicSelectMonitor), "_freedomModeTimeUpAnimator");
+    private static readonly FieldInfo MspCatSortField = AccessTools.Field(typeof(MusicSelectProcess), "_categorySortSetting");
+    private static readonly FieldInfo MspMusicSortField = AccessTools.Field(typeof(MusicSelectProcess), "_musicSortSetting");
 
     private static readonly Dictionary<ProcessManager, Job> ActiveJobs = new();
     private static readonly HashSet<ProcessBase> ReadyToStart = new();
@@ -96,7 +98,12 @@ internal static class StagedStart
     private static readonly HashSet<TrackStartMonitor> DoneTrackStartInit = new();
     private static readonly HashSet<ResultMonitor> DoneResultInit = new();
     private static readonly HashSet<MusicSelectMonitor> DoneMsSetData = new();
+    private static readonly HashSet<DaisyChainList> DoneAdvancedInit = new();
     private static readonly HashSet<int> PreGamePlayReadySides = new();
+    private static readonly HashSet<int> PreNotesScoreSides = new();
+
+    private static MusicSelectProcess _cachedSortProc;
+    private static object _cachedSortCat, _cachedSortMusic, _cachedSortResult;
 
     private static readonly Dictionary<ResultProcess, (int Frame, List<Action> List)> DeferredResultActions = new();
     private static readonly Dictionary<MusicSelectProcess, (int Frame, List<Action> List)> DeferredMusicStartSeqs = new();
@@ -116,6 +123,8 @@ internal static class StagedStart
         // Priority.Low so DualSide.TurnBegins switches DualSide.Current first.
         h.Patch(AccessTools.Method(typeof(ProcessManager), nameof(ProcessManager.Update)),
             prefix: new HarmonyMethod(typeof(StagedStart), nameof(BeforeProcessManagerUpdate)) { priority = Priority.Low });
+        h.Patch(AccessTools.Method(typeof(ProcessManager), nameof(ProcessManager.AddProcess), new[] { typeof(ProcessBase), typeof(byte) }),
+            postfix: new HarmonyMethod(typeof(StagedStart), nameof(AfterAddProcess)));
 
         h.Patch(AccessTools.Method(typeof(GameCtrl), nameof(GameCtrl.CreateNoteLuncher)),
             prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneLuncher)));
@@ -140,6 +149,30 @@ internal static class StagedStart
             h.Patch(MsInitRivalMethod, prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneMsRival)));
         if (MsInitNationalMethod != null)
             h.Patch(MsInitNationalMethod, prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneMsNational)));
+        h.Patch(AccessTools.Method(typeof(NotesListManager), nameof(NotesListManager.CreateScore)),
+            prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipPreNotesCreateScore)));
+
+        var skipAdv = new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneAdvancedInit));
+        foreach (var t in new[]
+        {
+            AccessTools.TypeByName("Monitor.MusicSelect.ChainList.MusicSelectChainList"),
+            AccessTools.TypeByName("Monitor.MusicSelect.ChainList.NormalChainList"),
+            AccessTools.TypeByName("Monitor.MusicSelect.ChainList.MenuChainList"),
+            AccessTools.TypeByName("Monitor.MusicSelect.ChainList.GenreSelectChainList"),
+            AccessTools.TypeByName("Monitor.MusicSelect.ChainList.MusicSelectDaisyChainList"),
+        })
+        {
+            var m = t == null ? null : AccessTools.DeclaredMethod(t, "AdvancedInitialize");
+            if (m != null) h.Patch(m, prefix: skipAdv);
+        }
+
+        var catSort = AccessTools.Method(typeof(MusicSelectProcess), "CategoryTabSort");
+        if (catSort != null)
+        {
+            h.Patch(catSort,
+                prefix: new HarmonyMethod(typeof(StagedStart), nameof(ReuseCachedCategorySort)),
+                postfix: new HarmonyMethod(typeof(StagedStart), nameof(StoreCachedCategorySort)));
+        }
 
         // Defer ResultMonitor.SetStartData and TimelineInterpretation to the first frames of ResultProcess.OnUpdate (still behind FadeProcess).
         h.Patch(AccessTools.Method(typeof(ResultProcess), "OnStart", Type.EmptyTypes),
@@ -202,6 +235,34 @@ internal static class StagedStart
     private static bool SkipDoneMsSetData(MusicSelectMonitor __instance) => !DoneMsSetData.Remove(__instance);
     private static bool SkipDoneMsRival(MusicSelectMonitor __instance) => MsRivalObjField?.GetValue(__instance) == null;
     private static bool SkipDoneMsNational(MusicSelectMonitor __instance) => MsNationalObjField?.GetValue(__instance) == null;
+    private static bool SkipDoneAdvancedInit(DaisyChainList __instance) => !DoneAdvancedInit.Remove(__instance);
+
+    private static bool SkipPreNotesCreateScore()
+    {
+        int side = DualSide.Current;
+        return side < 0 || !PreNotesScoreSides.Remove(side);
+    }
+
+    private static bool ReuseCachedCategorySort(MusicSelectProcess __instance, ref object __result)
+    {
+        if (!ReferenceEquals(_activeOnStartProcess, __instance) || !ReferenceEquals(_cachedSortProc, __instance) || _cachedSortResult == null)
+            return true;
+        if (Equals(MspCatSortField?.GetValue(__instance), _cachedSortCat) && Equals(MspMusicSortField?.GetValue(__instance), _cachedSortMusic))
+        {
+            __result = _cachedSortResult;
+            return false;
+        }
+        return true;
+    }
+
+    private static void StoreCachedCategorySort(MusicSelectProcess __instance, object __result)
+    {
+        if (!ReferenceEquals(_activeOnStartProcess, __instance) || __result == null) return;
+        _cachedSortProc = __instance;
+        _cachedSortCat = MspCatSortField?.GetValue(__instance);
+        _cachedSortMusic = MspMusicSortField?.GetValue(__instance);
+        _cachedSortResult = __result;
+    }
 
     private static bool SkipPreAddPlayLog()
     {
@@ -221,7 +282,12 @@ internal static class StagedStart
             _activeOnStartProcess = __instance;
     }
 
-    private static void ExitTrackedOnStart() => _activeOnStartProcess = null;
+    private static void ExitTrackedOnStart()
+    {
+        _activeOnStartProcess = null;
+        _cachedSortProc = null;
+        _cachedSortResult = null;
+    }
 
     private static bool DeferResultSetStartData(ResultMonitor __instance, Animator clearRankOriginal, MusicClearrankID clearRank, int difficulty, ResultProcess.ResultScoreViewType resultScoreViewType, bool isSingle, bool isClear, int naviCharaID, bool isUtage)
     {
@@ -272,6 +338,29 @@ internal static class StagedStart
         else DeferredMusicStartSeqs[__instance] = (Time.frameCount, entry.List);
         act();
         return false;
+    }
+
+    // Intercepts heavy processes added mid-Update (such as NextTrackProcess added by ResultProcess) before the loop executes them same-frame.
+    private static void AfterAddProcess(ProcessManager __instance, ProcessBase process)
+    {
+        if (!DualSide.Seeded || DualSide.Current is not (0 or 1) || process == null) return;
+        if (ActiveJobs.ContainsKey(__instance) || ReadyToStart.Contains(process)) return;
+        int side = DualSide.Current;
+        if (!DualSide.InSong(1 - side)) return;
+        var list = ProcessListRef(__instance);
+        if (list == null) return;
+
+        for (var node = list.Last; node != null; node = node.Previous)
+        {
+            if (!ReferenceEquals(node.Value.Process, process)) continue;
+            if (node.Value.State != ProcessManager.ProcessState.Start) return;
+            var steps = CreateSteps(process, side);
+            if (steps == null) return;
+            node.Value.State = ProcessManager.ProcessState.Expried;
+            ActiveJobs[__instance] = new Job { Control = node.Value, Steps = steps };
+            _stagedCount++;
+            return;
+        }
     }
 
     private static void BeforeProcessManagerUpdate(ProcessManager __instance)
@@ -559,9 +648,34 @@ internal static class StagedStart
         DoneMsSetData.Add(activeMon);
         yield return true;
 
-        // Step 17: pre-instantiate RivalDataObject and NationalDataObject before Monitor.Initialize.
+        // Pre-run AdvancedInitialize on all 4 chains (caches ~60 sprite loads off MusicSelectProcess.OnStart).
+        foreach (var list in lists)
+        {
+            if (list is Monitor.MusicSelect.ChainList.MusicSelectDaisyChainList msList)
+            {
+                msList.AdvancedInitialize(proc, box.assetManager, side);
+                DoneAdvancedInit.Add(msList);
+            }
+        }
+        yield return true;
+
+        // Pre-instantiate RivalDataObject and NationalDataObject on 1 prefab per frame (both seats so Monitor.Initialize does zero Instantiate).
+        var hiddenMon = (side == 0 ? right : left).GetComponent<MusicSelectMonitor>();
         MsInitRivalMethod?.Invoke(activeMon, null);
+        yield return true;
         MsInitNationalMethod?.Invoke(activeMon, null);
+        yield return true;
+        if (hiddenMon != null)
+        {
+            MsInitRivalMethod?.Invoke(hiddenMon, null);
+            yield return true;
+            MsInitNationalMethod?.Invoke(hiddenMon, null);
+            yield return true;
+        }
+
+        // Pre-run NotesListManager.CreateScore off the main OnStart frame.
+        Singleton<NotesListManager>.Instance.CreateScore();
+        PreNotesScoreSides.Add(side);
         yield return true;
     }
 
