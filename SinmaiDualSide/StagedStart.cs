@@ -222,7 +222,9 @@ internal static class StagedStart
             var music = Singleton<DataManager>.Instance.GetMusic(song);
             if (music != null)
             {
-                MelonLogger.Warning($"[DualSide] Retrying SoundManager.MusicPrepare({music.cueName.id}) for {side + 1}P");
+                int acbId = side == 1 ? (int)SoundManager.AcbID.Max : (int)SoundManager.AcbID.Music;
+                AsyncCueSheet.InvalidateSlot(Singleton<SoundCtrl>.Instance, acbId);
+                MelonLogger.Warning($"[DualSide] Retrying SoundManager.MusicPrepare({music.cueName.id}) for {side + 1}P (cache invalidated)");
                 SoundManager.MusicPrepare(music.cueName.id);
             }
         }

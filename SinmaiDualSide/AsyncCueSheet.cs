@@ -57,6 +57,11 @@ internal static class AsyncCueSheet
             return;
         }
 
+        h.Patch(AccessTools.Method(typeof(CriWareInitializer), nameof(CriWareInitializer.InitializeFileSystem), new[] { typeof(CriFsConfig) }),
+            prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(ExpandCriFsConfig)));
+        h.Patch(AccessTools.Method(typeof(CriWareInitializer), nameof(CriWareInitializer.InitializeAtom), new[] { typeof(CriAtomConfig) }),
+            prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(ExpandCriAtomConfig)));
+
         // Priority.Low so SideSound remaps AcbID / PlayerID before we inspect them.
         h.Patch(_loadMethod,
             prefix: new HarmonyMethod(typeof(AsyncCueSheet), nameof(BeforeLoad)) { priority = Priority.Low });
@@ -72,16 +77,64 @@ internal static class AsyncCueSheet
         MelonLogger.Msg("[DualSide] AsyncCueSheet active (CriAtomExAcbLoader)");
     }
 
+    private static void ExpandCriFsConfig(CriFsConfig config)
+    {
+        if (config == null) return;
+        int oldBinders = config.numberOfBinders;
+        int oldLoaders = config.numberOfLoaders;
+        if (config.numberOfBinders < 32) config.numberOfBinders = 32;
+        if (config.numberOfLoaders < 32) config.numberOfLoaders = 32;
+        if (config.numberOfBinders != oldBinders || config.numberOfLoaders != oldLoaders)
+            MelonLogger.Msg($"[DualSide] Expanded CriFsConfig: binders {oldBinders}->{config.numberOfBinders}, loaders {oldLoaders}->{config.numberOfLoaders}");
+    }
+
+    private static void ExpandCriAtomConfig(CriAtomConfig config)
+    {
+        if (config?.standardVoicePoolConfig == null) return;
+        int oldStream = config.standardVoicePoolConfig.streamingVoices;
+        if (oldStream < 12)
+        {
+            config.standardVoicePoolConfig.streamingVoices = 12;
+            MelonLogger.Msg($"[DualSide] Expanded CriAtomConfig: streamingVoices {oldStream}->12");
+        }
+    }
+
     internal static void ResetCache()
     {
         foreach (var slot in Slots.Values)
             slot.LoadedPath = null;
     }
 
+    internal static void InvalidateSlot(SoundCtrl ctrl, int acbId)
+    {
+        var slot = Slot(acbId);
+        AbandonLoader(slot);
+        slot.Generation++;
+        slot.Loading = false;
+        slot.HasPendingPlay = false;
+        slot.LoadedPath = null;
+        if (ctrl == null) return;
+        var acbs = Acbs(ctrl);
+        if (acbs != null && acbs.Contains(acbId))
+        {
+            var old = acbs[acbId];
+            acbs.Remove(acbId);
+            DeferDisposeAcbObj(old);
+        }
+    }
+
     internal static string DescribeSlot(int acbId)
     {
-        if (!Slots.TryGetValue(acbId, out var s)) return "none";
-        return $"loading={s.Loading} pending={s.HasPendingPlay} loaded={s.LoadedPath ?? "null"} loadingPath={s.LoadingPath ?? "null"}";
+        string bindsInfo = "";
+        try
+        {
+            int cur = 0, max = 0, limit = 0;
+            CriFsPlugin.criFs_GetNumBinds(ref cur, ref max, ref limit);
+            bindsInfo = $" binds={cur}/{limit}(max={max}) delayed={DelayedDisposes.Count}";
+        }
+        catch { }
+        if (!Slots.TryGetValue(acbId, out var s)) return "none" + bindsInfo;
+        return $"loading={s.Loading} pending={s.HasPendingPlay} loaded={s.LoadedPath ?? "null"} loadingPath={s.LoadingPath ?? "null"}{bindsInfo}";
     }
 
     internal static void Shutdown()
@@ -197,6 +250,19 @@ internal static class AsyncCueSheet
             DeferDisposeAcbObj(old);
         }
 
+        // Guard against CriFs binder exhaustion: LoadAcbFileAsync silently completes with an unbound zombie ACB when binds == limit.
+        if (IsBinderTight())
+        {
+            ReapAbandonedLoaders();
+            ReapDelayedDisposes(int.MaxValue, drainAll: true);
+            if (IsBinderFull())
+            {
+                MelonLogger.Warning($"[DualSide] CriFs binders full before LoadAcbFileAsync ({filePath}); falling back to sync load");
+                slot.Loading = false;
+                return true;
+            }
+        }
+
         try
         {
             var loader = CriAtomExAcbLoader.LoadAcbFileAsync(null, filePath + ".acb", filePath + ".awb", false);
@@ -259,11 +325,30 @@ internal static class AsyncCueSheet
                 slot.HasPendingPlay = false;
     }
 
-    private static void PollLoaders(SoundCtrl __instance)
+    private static bool IsBinderTight()
     {
-        int frame = Time.frameCount;
+        try
+        {
+            int cur = 0, max = 0, limit = 0;
+            CriFsPlugin.criFs_GetNumBinds(ref cur, ref max, ref limit);
+            return limit > 0 && cur >= limit - 2;
+        }
+        catch { return false; }
+    }
 
-        // Reap finished abandoned loaders without blocking on in-flight loads.
+    private static bool IsBinderFull()
+    {
+        try
+        {
+            int cur = 0, max = 0, limit = 0;
+            CriFsPlugin.criFs_GetNumBinds(ref cur, ref max, ref limit);
+            return limit > 0 && cur >= limit;
+        }
+        catch { return false; }
+    }
+
+    private static void ReapAbandonedLoaders()
+    {
         for (int i = AbandonedLoaders.Count - 1; i >= 0; i--)
         {
             var loader = AbandonedLoaders[i];
@@ -277,17 +362,30 @@ internal static class AsyncCueSheet
             }
             catch { }
         }
+    }
 
-        // Release at most one old ACB per frame once CRI reports IsReadyToRelease so CriFs file slots stay free without blocking.
-        for (int i = 0; i < DelayedDisposes.Count; i++)
+    private static void ReapDelayedDisposes(int frame, bool drainAll)
+    {
+        for (int i = DelayedDisposes.Count - 1; i >= 0; i--)
         {
-            if (frame < DelayedDisposes[i].ReadyFrame) continue;
+            if (!drainAll && frame < DelayedDisposes[i].ReadyFrame) continue;
             var target = DelayedDisposes[i].Target;
             if (target != null && target.isAvailable && !target.IsReadyToRelease()) continue;
             DelayedDisposes.RemoveAt(i);
             try { target?.Dispose(); } catch { }
-            break;
+            if (!drainAll) break;
         }
+    }
+
+    private static void PollLoaders(SoundCtrl __instance)
+    {
+        int frame = Time.frameCount;
+
+        // Reap finished abandoned loaders without blocking on in-flight loads.
+        ReapAbandonedLoaders();
+
+        // Release old ACBs once CRI reports IsReadyToRelease; drain faster if a scroll backlog builds up.
+        ReapDelayedDisposes(frame, drainAll: DelayedDisposes.Count > 4);
 
         IDictionary acbs = null;
         foreach (var kv in Slots)
