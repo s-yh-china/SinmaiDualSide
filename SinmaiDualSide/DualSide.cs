@@ -114,8 +114,31 @@ internal static class DualSide
         if (customMatRemoveAll != null)
             h.Patch(customMatRemoveAll, prefix: Hook(nameof(KeepCustomMaterialsWhileSplit)));
 
+        // Disable the photo webcam while split so GameProcess.OnStart never stalls opening the camera or contending across sides.
+        var camAvail = AccessTools.PropertyGetter(typeof(CameraManager), nameof(CameraManager.IsAvailableCamera));
+        if (camAvail != null)
+            h.Patch(camAvail, prefix: Hook(nameof(DisablePhotoCameraWhileSplit)));
+        var camErr = AccessTools.PropertyGetter(typeof(CameraManager), nameof(CameraManager.ErrorNo));
+        if (camErr != null)
+            h.Patch(camErr, prefix: Hook(nameof(BeginCameraErrorCheck)), finalizer: Hook(nameof(EndCameraErrorCheck)));
+        var playPhoto = AccessTools.Method(typeof(Monitor.GameMonitor), nameof(Monitor.GameMonitor.PlayPhoto), Type.EmptyTypes);
+        if (playPhoto != null)
+            h.Patch(playPhoto, prefix: Hook(nameof(KeepCustomMaterialsWhileSplit)));
+
         Enabled = true;
         MelonLogger.Msg("[DualSide] Ready");
+    }
+
+    private static bool _checkingCameraError;
+
+    private static void BeginCameraErrorCheck() => _checkingCameraError = true;
+    private static void EndCameraErrorCheck() => _checkingCameraError = false;
+
+    private static bool DisablePhotoCameraWhileSplit(ref bool __result)
+    {
+        if (!Seeded || _checkingCameraError) return true;
+        __result = false;
+        return false;
     }
 
     // Prevents FadeProcess.ProcessingProcess from destroying shared CustomMaterial mask shaders used by the other side's UI.
@@ -423,6 +446,7 @@ internal static class DualSide
             _state.HandOver();
             moved = true;
             SideSound.Split(true);
+            if (WebCamManager.IsPlaying()) WebCamManager.Stop();
             _readerOwner = -1;
             Seeded = true;
             _restarts = 0;
