@@ -9,7 +9,7 @@ using Util;
 using NotesManager = Manager.NotesManager;
 using Type = System.Type;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Core;
 
 // Swaps credit-scoped statics and singleton fields between Side A (in-place) and Side B (shadow slots).
 internal sealed class SideState
@@ -27,7 +27,6 @@ internal sealed class SideState
         typeof(NotesListManager), typeof(TicketManager), typeof(UserDataManager), typeof(SpecialEffectManager), typeof(MagicalPassManager),
     };
 
-    // MapMaster also owns the shared map catalogue; swap only the per-credit fields.
     private static readonly string[] MapFields =
     {
         "RefUserMapList", "RefExistMapIDList", "IsCallAwake", "IsNeedAwake", "RefConvertUserMapList",
@@ -165,19 +164,13 @@ internal sealed class SideState
         foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
         {
             if (asm.IsDynamic) continue;
-            var asmName = asm.GetName().Name ?? string.Empty;
+            string asmName = asm.GetName().Name ?? string.Empty;
             if (asmName.StartsWith("System", StringComparison.Ordinal)
                 || asmName.StartsWith("Microsoft", StringComparison.Ordinal)
                 || asmName.StartsWith("Unity", StringComparison.Ordinal)
                 || asmName.StartsWith("Mono", StringComparison.Ordinal)
-                || asmName == "mscorlib"
-                || asmName == "netstandard"
-                || asmName == "Assembly-CSharp"
-                || asmName == "Assembly-CSharp-firstpass"
-                || asmName == "AMDaemon.NET")
-            {
+                || asmName is "mscorlib" or "netstandard" or "Assembly-CSharp" or "Assembly-CSharp-firstpass" or "AMDaemon.NET")
                 continue;
-            }
 
             Type[] types;
             try { types = asm.GetTypes(); }
@@ -202,8 +195,7 @@ internal sealed class SideState
                         if (attr == null || attr.GetType().Name != nameof(PerSideAttribute)) continue;
                         if (field.IsInitOnly || field.IsLiteral)
                             throw new NotSupportedException($"[PerSide] {type.FullName}.{field.Name} is readonly");
-                        bool credit = ReadCreditFlag(attr);
-                        add(OfStatic(field), credit);
+                        add(OfStatic(field), ReadCreditFlag(attr));
                         break;
                     }
                 }

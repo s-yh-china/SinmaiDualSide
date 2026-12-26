@@ -15,7 +15,7 @@ using Area = Manager.InputManager.TouchPanelArea;
 using Cue = Mai2.Mai2Cue.Cue;
 using Page = Process.MusicSelectProcess.SubSequence;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Core;
 
 // Bottom split/rejoin plate (E5/D5) on genre and song select pages, plus the FREEDOM remaining-time pill.
 internal static class SideChoice
@@ -53,10 +53,10 @@ internal static class SideChoice
 
     internal static void Frame(ProcessDataContainer boxA, ProcessDataContainer boxB)
     {
-        if (!DualSide.Seeded) { Together(boxA); return; }
+        if (!DualSideRuntime.Seeded) { Together(boxA); return; }
         bool titleA = AtTitle(boxA, out bool busyA), titleB = AtTitle(boxB, out bool busyB);
         if (titleA || titleB) _sameCredit = false;
-        if (titleA && titleB && !busyA && !busyB) { DualSide.Unite(); return; }
+        if (titleA && titleB && !busyA && !busyB) { DualSideRuntime.Unite(); return; }
         Parted(boxA, boxB);
     }
 
@@ -71,7 +71,7 @@ internal static class SideChoice
         Behind(Leave(select, box, true), curtain =>
         {
             _sameCredit = true;
-            DualSide.Part(((GameObject[])Curtains.GetValue(curtain))[1].transform);
+            DualSideRuntime.Part(curtain, ((GameObject[])Curtains.GetValue(curtain))[1].transform);
         });
     }
 
@@ -90,16 +90,16 @@ internal static class SideChoice
             if (!even) continue;
             SoundManager.PlaySE(Cue.SE_SYS_FIX, 1 - player);
             As(1, () => Leave(select[1], boxB, false));
-            As(0, () => Behind(Leave(select[0], boxA, true), _ => { if (_sameCredit) DualSide.Rejoin(); _sameCredit = false; }));
+            As(0, () => Behind(Leave(select[0], boxA, true), _ => { if (_sameCredit) DualSideRuntime.Rejoin(); _sameCredit = false; }));
             return;
         }
     }
 
     private static void As(int side, Action what)
     {
-        int was = DualSide.Switch(side);
+        int was = DualSideRuntime.Switch(side);
         try { what(); }
-        finally { DualSide.Switch(was); }
+        finally { DualSideRuntime.Switch(was); }
     }
 
     private static string Tracks(int side)
@@ -225,7 +225,6 @@ internal static class SideChoice
     private static Font ClockFont()
     {
         if (_clockFont != null) return _clockFont;
-        // Prefer Arial over variable-font Bahnschrift so Unity Text MiddleCenter aligns cap-height optically in the pill.
         _clockFont = Font.CreateDynamicFontFromOSFont(new[] { "Arial", "Segoe UI", "Bahnschrift" }, 42);
         _clockFont.hideFlags = HideFlags.HideAndDontSave;
         return _clockFont;

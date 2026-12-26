@@ -9,10 +9,14 @@ using MAI2.Util;
 using Main;
 using Manager;
 using MelonLoader;
+using Monitor.Common;
 using Net;
 using Net.Packet;
 using Net.Packet.Helper;
 using Process;
+using SinmaiDualSide.Audio;
+using SinmaiDualSide.Diagnostics;
+using SinmaiDualSide.Perf;
 using UnityEngine;
 using UnityEngine.Playables;
 using UnityEngine.Scripting;
@@ -21,16 +25,15 @@ using Object = UnityEngine.Object;
 using Stopwatch = System.Diagnostics.Stopwatch;
 using Type = System.Type;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Core;
 
 // Runs a second ProcessManager for 2P on the same frame when players part, swapping per-side state between turns.
-internal static class DualSide
+internal static class DualSideRuntime
 {
     private const int MaxRestarts = 3;
     private const long HeldGarbageLimit = 1500L << 20;
+    private const long IdleGcThreshold = 400L << 20;
     private static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
-    private static long _frameStartTicks;
-    private static bool _ranBFirst;
 
     internal static bool Enabled { get; private set; }
     internal static bool Seeded { get; private set; }
@@ -40,30 +43,44 @@ internal static class DualSide
     private static ProcessDataContainer _boxA, _boxB;
     private static ProcessManager _flowB;
     private static Transform _left, _right, _hiddenA, _hiddenB, _cover;
+    private static FadeProcess _partFade;
     private static int _restarts;
     private static bool _failed;
     private static bool _warmingStarted;
+    private static bool _ranBFirst;
+    private static bool _checkingCameraError;
+    private static long _frameStartTicks;
+    private static int _lifeB;
+    private static int _readerOwner = -1;
+
     private static readonly List<Object> WarmAssets = new();
+    private static readonly Dictionary<object, int> Timelines = new();
+    private static readonly bool[] _noGc = new bool[2];
+    private static long _heapAfter;
+    private static bool _pendingCleanup;
+    private static float _lastCleanupAt = -10f;
+
     private static AccessTools.FieldRef<long> _freedomTime;
     private static Action<bool> _setFreedomCountDown;
-    private static int _readerOwner = -1;
+    private static FieldInfo _fadeCounterField, _fadeStateField;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
-        HarmonyMethod Hook(string name) => new(typeof(DualSide), name);
+        HarmonyMethod Hook(string name) => new(typeof(DualSideRuntime), name);
         MethodInfo Of(Type type, string name, Type[] args = null) =>
             AccessTools.Method(type, name, args) ?? throw new MissingMethodException(type.Name, name);
 
         _freedomTime = AccessTools.StaticFieldRefAccess<long>(AccessTools.Field(typeof(GameManager), "_freedomTime"));
         _setFreedomCountDown = (Action<bool>)Delegate.CreateDelegate(typeof(Action<bool>), AccessTools.PropertySetter(typeof(GameManager), "IsFreedomCountDown"));
+        _fadeCounterField = AccessTools.Field(typeof(FadeProcess), "_counter");
+        _fadeStateField = AccessTools.Field(typeof(FadeProcess), "state");
 
         SidePhaseTracker.Install(h);
         StallProbe.Install(h);
         SideInput.Install(h);
         SideSound.Install(h);
         AsyncCueSheet.Install(h);
-        NotesListCache.Install(h);
-        MusicListCache.Install(h);
+        SongListCache.Install(h);
         ResourceCache.Install(h);
         PreparedCards.Install(h);
         PreparedGamePool.Install(h);
@@ -74,7 +91,6 @@ internal static class DualSide
         FreedomForTwo.Install(h);
 
         h.Patch(Of(typeof(GameMainObject), "Start"), postfix: Hook(nameof(ShowBoth)));
-
         h.Patch(Of(typeof(WarningProcess), "EndWarning"), prefix: Hook(nameof(Seed)));
         h.Patch(Of(typeof(ProcessManager), nameof(ProcessManager.OnGotoTestMode)), prefix: Hook(nameof(FoldWith)));
         h.Patch(Of(typeof(ProcessManager), nameof(ProcessManager.OnGotoErrorMode)), prefix: Hook(nameof(FoldWith)));
@@ -112,13 +128,14 @@ internal static class DualSide
             h.Patch(Of(type, "OnStart", Type.EmptyTypes), transpiler: Hook(nameof(PoliteCollection)));
         h.Patch(Of(typeof(MAI2System.SystemConfig), "unloadUnusedAndGC", Type.EmptyTypes),
             prefix: Hook(nameof(BeforeUnloadUnusedAndGC)), postfix: Hook(nameof(AfterUnloadUnusedAndGC)));
+
         h.Patch(Of(typeof(Monitor.CommonMonitor), nameof(Monitor.CommonMonitor.RequestAppealFrame)),
             prefix: Hook(nameof(SuppressAppealWhileBothActive)));
+        h.Patch(Of(typeof(FadeProcess), "OnLateUpdate", Type.EmptyTypes), prefix: Hook(nameof(HoldPartFadeUntilBReady)));
         var customMatRemoveAll = AccessTools.Method(AccessTools.TypeByName("CustomMaterial"), "RemoveAll", Type.EmptyTypes);
         if (customMatRemoveAll != null)
-            h.Patch(customMatRemoveAll, prefix: Hook(nameof(KeepCustomMaterialsWhileSplit)));
+            h.Patch(customMatRemoveAll, prefix: Hook(nameof(SkipWhileSplit)));
 
-        // Disable the photo webcam while split so GameProcess.OnStart never stalls opening the camera or contending across sides.
         var camAvail = AccessTools.PropertyGetter(typeof(CameraManager), nameof(CameraManager.IsAvailableCamera));
         if (camAvail != null)
             h.Patch(camAvail, prefix: Hook(nameof(DisablePhotoCameraWhileSplit)));
@@ -127,14 +144,16 @@ internal static class DualSide
             h.Patch(camErr, prefix: Hook(nameof(BeginCameraErrorCheck)), finalizer: Hook(nameof(EndCameraErrorCheck)));
         var playPhoto = AccessTools.Method(typeof(Monitor.GameMonitor), nameof(Monitor.GameMonitor.PlayPhoto), Type.EmptyTypes);
         if (playPhoto != null)
-            h.Patch(playPhoto, prefix: Hook(nameof(KeepCustomMaterialsWhileSplit)));
+            h.Patch(playPhoto, prefix: Hook(nameof(SkipWhileSplit)));
 
         Enabled = true;
         MelonLogger.Msg("[DualSide] Ready");
     }
 
-    private static bool _checkingCameraError;
+    internal static bool InSong(int side) => SidePhaseTracker.PhaseOf(side) == SidePhase.Game && _noGc[side];
+    internal static bool IsHiddenContainer(Transform t) => t != null && (t == _hiddenA || t == _hiddenB);
 
+    private static bool SkipWhileSplit() => !Seeded;
     private static void BeginCameraErrorCheck() => _checkingCameraError = true;
     private static void EndCameraErrorCheck() => _checkingCameraError = false;
 
@@ -145,10 +164,19 @@ internal static class DualSide
         return false;
     }
 
-    // Prevents FadeProcess.ProcessingProcess from destroying shared CustomMaterial mask shaders used by the other side's UI.
-    private static bool KeepCustomMaterialsWhileSplit() => !Seeded;
+    // Holds 1P's split curtain from fading in until 2P's staged MusicSelectProcess finishes building behind it.
+    private static void HoldPartFadeUntilBReady(FadeProcess __instance)
+    {
+        if (_partFade == null || !ReferenceEquals(__instance, _partFade)) return;
+        if (!Seeded || _flowB == null || !StagedStart.HasActiveJob(_flowB))
+        {
+            if (_fadeStateField != null && Convert.ToInt32(_fadeStateField.GetValue(__instance)) == 3) _partFade = null;
+            return;
+        }
+        if (_fadeStateField != null && Convert.ToInt32(_fadeStateField.GetValue(__instance)) == 2)
+            _fadeCounterField?.SetValue(__instance, 0);
+    }
 
-    // Hides single-player submonitor appeal banners while split and the other side is actively in use.
     private static void SuppressAppealWhileBothActive(ref DB.OptionAppealID appealId)
     {
         if (!Seeded || Current is not (0 or 1)) return;
@@ -191,15 +219,8 @@ internal static class DualSide
                 WarmAssets.Add(req.asset);
                 if (req.asset is GameObject go)
                 {
-                    if (path.EndsWith("MusicSelectProcess", StringComparison.Ordinal))
-                    {
-                        musicSelectPrefab = go;
-                        PreparedGamePool.RegisterMonitorPrefab(go, 4);
-                    }
-                    else
-                    {
-                        PreparedGamePool.RegisterMonitorPrefab(go, 4);
-                    }
+                    if (path.EndsWith("MusicSelectProcess", StringComparison.Ordinal)) musicSelectPrefab = go;
+                    PreparedGamePool.RegisterMonitorPrefab(go, 4);
                 }
             }
             yield return null;
@@ -277,44 +298,6 @@ internal static class DualSide
         __state = Switch(b ? 1 : 0);
     }
 
-    private static class Hitches
-    {
-        private sealed class Song { internal int Frames, Over25, Over50, Over100; internal string[] At = new string[8]; internal float[] Ms = new float[8]; }
-        private static readonly Song[] Playing = new Song[2];
-
-        internal static void Frame(float ms)
-        {
-            for (int side = 0; side < 2; side++)
-            {
-                bool inSong = InSong(side);
-                if (!inSong) { if (Playing[side] != null) Report(side); continue; }
-                if (Playing[side] == null) { Playing[side] = new Song(); continue; }
-                var song = Playing[side];
-                song.Frames++;
-                if (ms <= 25f) continue;
-                song.Over25++;
-                if (ms > 50f) song.Over50++;
-                if (ms > 100f) song.Over100++;
-                int least = 0;
-                for (int i = 1; i < song.Ms.Length; i++) if (song.Ms[i] < song.Ms[least]) least = i;
-                if (ms > song.Ms[least]) { song.Ms[least] = ms; song.At[least] = SidePhaseTracker.PhaseOf(1 - side) + "@" + song.Frames; }
-            }
-        }
-
-        private static void Report(int side)
-        {
-            var song = Playing[side];
-            Playing[side] = null;
-            Array.Sort(song.Ms, song.At);
-            var worst = new List<string>();
-            for (int i = song.Ms.Length - 1; i >= 0 && song.Ms[i] > 0; i--) worst.Add($"{song.Ms[i]:0}ms({song.At[i]})");
-            MelonLogger.Msg($"[DualSide] {side + 1}P song: frames={song.Frames} over25={song.Over25} over50={song.Over50} over100={song.Over100} worst={string.Join(" ", worst.ToArray())}");
-        }
-    }
-
-    internal static bool InSong(int side) => SidePhaseTracker.PhaseOf(side) == SidePhase.Game && _noGc[side];
-    internal static bool IsHiddenContainer(Transform t) => t != null && (t == _hiddenA || t == _hiddenB);
-
     private static void TurnEnds(int __state) => Switch(__state);
 
     private static void UpdateEnds(ProcessManager __instance, int __state)
@@ -332,7 +315,7 @@ internal static class DualSide
         Choice();
         if (!InSong(0) && !InSong(1))
         {
-            FlushPendingCleanup();
+            if (!StagedStart.HasAnyActiveJob) FlushPendingCleanup();
             DeferredDestroy.StepCleanup();
             PreparedCards.StepDualPool();
             PreparedGamePool.StepWarmup(inSong: false);
@@ -356,6 +339,40 @@ internal static class DualSide
         if (!Seeded || ReferenceEquals(__instance, _flowB)) return;
         _flowB.LateUpdate();
         if (_failed) Restart();
+    }
+
+    private static class Hitches
+    {
+        private sealed class Song { internal int Frames, Over25, Over50, Over100; internal string[] At = new string[8]; internal float[] Ms = new float[8]; }
+        private static readonly Song[] Playing = new Song[2];
+
+        internal static void Frame(float ms)
+        {
+            for (int side = 0; side < 2; side++)
+            {
+                if (!InSong(side)) { if (Playing[side] != null) Report(side); continue; }
+                if (Playing[side] == null) { Playing[side] = new Song(); continue; }
+                var song = Playing[side];
+                song.Frames++;
+                if (ms <= 25f) continue;
+                song.Over25++;
+                if (ms > 50f) song.Over50++;
+                if (ms > 100f) song.Over100++;
+                int least = 0;
+                for (int i = 1; i < song.Ms.Length; i++) if (song.Ms[i] < song.Ms[least]) least = i;
+                if (ms > song.Ms[least]) { song.Ms[least] = ms; song.At[least] = SidePhaseTracker.PhaseOf(1 - side) + "@" + song.Frames; }
+            }
+        }
+
+        private static void Report(int side)
+        {
+            var song = Playing[side];
+            Playing[side] = null;
+            Array.Sort(song.Ms, song.At);
+            var worst = new List<string>();
+            for (int i = song.Ms.Length - 1; i >= 0 && song.Ms[i] > 0; i--) worst.Add($"{song.Ms[i]:0}ms({song.At[i]})");
+            MelonLogger.Msg($"[DualSide] {side + 1}P song: frames={song.Frames} over25={song.Over25} over50={song.Over50} over100={song.Over100} worst={string.Join(" ", worst.ToArray())}");
+        }
     }
 
     private sealed class SideRoutine : IEnumerator
@@ -384,8 +401,6 @@ internal static class DualSide
         public void Reset() => _work.Reset();
     }
 
-    private static int _lifeB;
-
     private static void Coroutine(ref IEnumerator routine)
     {
         if (Current >= 0 && routine != null && routine is not SideRoutine) routine = new SideRoutine(routine, Current, _lifeB);
@@ -405,8 +420,6 @@ internal static class DualSide
     }
 
     private static void PlacedBegins(Component __instance, out int __state) => __state = Switch(SideOf(__instance.transform));
-
-    private static readonly Dictionary<object, int> Timelines = new();
 
     private static void TimelineBegins(object __instance, Playable playable, MethodBase __originalMethod, out int __state)
     {
@@ -442,8 +455,8 @@ internal static class DualSide
             _readerOwner = -1;
             SideChoice.Forget();
             SideSound.Split(false);
-        AsyncCueSheet.ResetCache();
-        FlushPendingCleanup();
+            AsyncCueSheet.ResetCache();
+            FlushPendingCleanup();
             if (!_warmingStarted && _boxA.monoBehaviour != null)
             {
                 _warmingStarted = true;
@@ -454,7 +467,7 @@ internal static class DualSide
         catch (Exception ex) { MelonLogger.Error($"[DualSide] Seed failed: {ex}"); _boxA = null; }
     }
 
-    internal static void Part(Transform curtain)
+    internal static void Part(FadeProcess fade, Transform curtain)
     {
         bool moved = false;
         try
@@ -464,6 +477,7 @@ internal static class DualSide
             for (int i = _right.childCount - 1; i >= 0; i--)
                 if (_right.GetChild(i) != curtain) _right.GetChild(i).SetParent(_hiddenA, false);
             _boxA.RightMonitor = _hiddenA;
+            _partFade = fade;
             _cover = curtain;
             _state.HandOver();
             moved = true;
@@ -478,8 +492,7 @@ internal static class DualSide
             Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);
             Begin(true);
             AsyncCueSheet.ResetCache();
-            NotesListCache.OnParted();
-            MusicListCache.OnParted();
+            SongListCache.OnParted();
             MelonLogger.Msg($"[DualSide] Parted at track {GameManager.MusicTrackNumber}");
         }
         catch (Exception ex)
@@ -488,11 +501,12 @@ internal static class DualSide
             Switch(-1);
             if (moved) _state.HandBack();
             Seeded = false;
+            _partFade = null;
             _flowB = null;
             _readerOwner = -1;
             SideSound.Split(false);
-        AsyncCueSheet.ResetCache();
-        FlushPendingCleanup();
+            AsyncCueSheet.ResetCache();
+            FlushPendingCleanup();
             Join();
         }
     }
@@ -538,9 +552,27 @@ internal static class DualSide
             Tell(_boxB, ProcessType.CommonProcess, 60001);
             Tell(_boxB, ProcessType.CommonProcess, 50000);
             Tell(_boxB, ProcessType.CommonProcess, 50002, Monitor.CommonMonitor.SkyDaylight.MorningNow);
+            HideBootOverlays();
             _flowB.AddProcess(new MusicSelectProcess(_boxB), 20);
         }
         finally { Switch(was); }
+    }
+
+    // Begin(true) runs in FadeProcess.OnLateUpdate after Unity's Animator pass, so snap Out-state notices before render.
+    private static void HideBootOverlays()
+    {
+        if (_right == null) return;
+        foreach (var ctrl in _right.GetComponentsInChildren<OperationInformationController>(true))
+            SnapAnimators(ctrl.transform);
+        foreach (var ctrl in _right.GetComponentsInChildren<MaintenanceInformationController>(true))
+            SnapAnimators(ctrl.transform);
+        if (_cover != null) _cover.SetAsLastSibling();
+    }
+
+    private static void SnapAnimators(Transform root)
+    {
+        foreach (var anim in root.GetComponentsInChildren<Animator>(true))
+            if (anim != null && anim.isActiveAndEnabled) anim.Update(0f);
     }
 
     private static Transform Hidden(Transform real, string side)
@@ -613,7 +645,7 @@ internal static class DualSide
     {
         PreparedCards.ReportStats();
         PreparedGamePool.ReportStats();
-        MusicListCache.ReportStats();
+        SongListCache.ReportStats();
         StagedStart.ReportStats();
         DeferredDestroy.Shutdown();
         AsyncCueSheet.Shutdown();
@@ -629,6 +661,7 @@ internal static class DualSide
         Switch(-1);
         if (credit) _state.HandBack();
         Seeded = false;
+        _partFade = null;
         _readerOwner = -1;
         _flowB = null;
         _noGc[0] = false;
@@ -687,7 +720,6 @@ internal static class DualSide
         finally { Switch(was); }
     }
 
-    // Arbitrates Units[0] ownership when native AMDaemon only exposes a single Aime reader.
     private static bool IsSharedSingleReader => Seeded && Current >= 0 && Aime.UnitCount <= 1;
 
     private static bool BeforeReaderEnableRead(bool flag, ref bool ____enableFlag)
@@ -739,7 +771,7 @@ internal static class DualSide
             if (next)
             {
                 if (op.opcode != OpCodes.Ldc_I4_0) throw new NotSupportedException("AimeReaderManager no longer asks for reader 0");
-                yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(DualSide), nameof(ReaderIndex))).MoveLabelsFrom(op);
+                yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(DualSideRuntime), nameof(ReaderIndex))).MoveLabelsFrom(op);
                 next = false;
                 found++;
                 continue;
@@ -749,11 +781,6 @@ internal static class DualSide
         }
         if (found == 0) throw new NotSupportedException("AimeReaderManager reader not found");
     }
-
-    private static readonly bool[] _noGc = new bool[2];
-    private static long _heapAfter;
-    private static bool _pendingCleanup;
-    private static float _lastCleanupAt = -10f;
 
     private static bool BeforeUnloadUnusedAndGC()
     {
@@ -771,12 +798,7 @@ internal static class DualSide
         return true;
     }
 
-    private static void AfterUnloadUnusedAndGC()
-    {
-        _heapAfter = GC.GetTotalMemory(false);
-    }
-
-    private const long IdleCleanupThreshold = 400L << 20;
+    private static void AfterUnloadUnusedAndGC() => _heapAfter = GC.GetTotalMemory(false);
 
     private static void FlushPendingCleanup()
     {
@@ -785,7 +807,7 @@ internal static class DualSide
         {
             if (InSong(0) || InSong(1)) return;
             if (Time.unscaledTime - _lastCleanupAt < 15f) return;
-            if (GC.GetTotalMemory(false) - _heapAfter < IdleCleanupThreshold) return;
+            if (GC.GetTotalMemory(false) - _heapAfter < IdleGcThreshold) return;
             // While split, only collect managed garbage; skip UnloadUnusedAssets so decoded AssetBundle textures stay resident.
             _pendingCleanup = false;
             _lastCleanupAt = Time.unscaledTime;
@@ -812,13 +834,13 @@ internal static class DualSide
 
     private static void Collect()
     {
-        bool busy = Current >= 0 && _noGc[1 - Current];
         long heap = GC.GetTotalMemory(false);
-        if (busy && heap - _heapAfter < HeldGarbageLimit)
+        if (Seeded && heap - _heapAfter < HeldGarbageLimit)
         {
-            MelonLogger.Msg($"[DualSide] Side {(Current == 0 ? "A" : "B")} deferred GC ({heap >> 20} MB)");
+            _pendingCleanup = true;
             return;
         }
+        bool busy = Current >= 0 && _noGc[1 - Current];
         var mode = GarbageCollector.GCMode;
         if (busy) { GarbageCollector.GCMode = GarbageCollector.Mode.Enabled; MelonLogger.Warning($"[DualSide] Heap {heap >> 20} MB, forcing GC during song"); }
         GC.Collect();
@@ -833,9 +855,9 @@ internal static class DualSide
         var tracks = AccessTools.Method(typeof(GameManager), nameof(GameManager.SetMaxTrack));
         foreach (var op in code)
         {
-            if (op.Calls(setMode)) op.operand = AccessTools.Method(typeof(DualSide), nameof(SetGcMode));
-            else if (op.Calls(collect)) op.operand = AccessTools.Method(typeof(DualSide), nameof(Collect));
-            else if (op.Calls(tracks)) op.operand = AccessTools.Method(typeof(DualSide), nameof(LongSongTaken));
+            if (op.Calls(setMode)) op.operand = AccessTools.Method(typeof(DualSideRuntime), nameof(SetGcMode));
+            else if (op.Calls(collect)) op.operand = AccessTools.Method(typeof(DualSideRuntime), nameof(Collect));
+            else if (op.Calls(tracks)) op.operand = AccessTools.Method(typeof(DualSideRuntime), nameof(LongSongTaken));
             yield return op;
         }
     }

@@ -12,12 +12,13 @@ using Monitor;
 using Monitor.Game;
 using Monitor.MusicSelect.ChainList;
 using Process;
+using SinmaiDualSide.Core;
 using UI.DaisyChainList;
 using Type = System.Type;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Diagnostics;
 
-// Measures per-frame Inclusive/Self timings on heavy page-transition methods (active only with Bench DLL or SINMAI_DUALSIDE_PROBE=1).
+// Opt-in per-frame stall profiler (active only with Bench DLL, UserData/SinmaiDualSide/probe.enable, or SINMAI_DUALSIDE_PROBE=1).
 internal static class StallProbe
 {
     private const double ReportThresholdMs = 16.0;
@@ -44,12 +45,8 @@ internal static class StallProbe
     private static Bucket[] _buckets = Array.Empty<Bucket>();
     private static readonly StackFrame[] Stack = new StackFrame[64];
     private static int _depth;
-    private static long _rootTrackedTicks;
-    private static long _frameStartTicks;
-    private static int _frameGc0;
-    private static int _frameGc2;
-    private static int _frameSideA;
-    private static int _frameSideB;
+    private static long _rootTrackedTicks, _frameStartTicks;
+    private static int _frameGc0, _frameGc2, _frameSideA, _frameSideB;
     private static int _lastTriggerSide = -1;
 
     internal static void Install(HarmonyLib.Harmony h)
@@ -67,29 +64,21 @@ internal static class StallProbe
         {
             if (type == null) return;
             MethodInfo m = args != null ? AccessTools.Method(type, name, args) : AccessTools.Method(type, name);
-            if (m == null) return;
-            WatchMethod(m, label ?? (type.Name + "." + name));
+            if (m != null) WatchMethod(m, label ?? (type.Name + "." + name));
         }
 
         void WatchAll(Type type, string name, string label = null)
         {
             if (type == null) return;
             foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
-            {
-                if (m.Name != name || m.IsAbstract) continue;
-                WatchMethod(m, label ?? (type.Name + "." + name));
-            }
+                if (m.Name == name && !m.IsAbstract) WatchMethod(m, label ?? (type.Name + "." + name));
         }
 
         void WatchMethod(MethodBase m, string label)
         {
             if (MethodIds.ContainsKey(m)) return;
             int id = Names.IndexOf(label);
-            if (id < 0)
-            {
-                id = Names.Count;
-                Names.Add(label);
-            }
+            if (id < 0) { id = Names.Count; Names.Add(label); }
             MethodIds[m] = id;
             h.Patch(m, prefix: pre, finalizer: fin);
         }
@@ -102,16 +91,10 @@ internal static class StallProbe
         Watch(typeof(MusicSelectProcess), "OnSortChange");
         Watch(typeof(MusicSelectProcess), "CategoryTabSort");
         Watch(typeof(MusicSelectProcess), "InputGenreSelectData");
-        Watch(typeof(MusicSelectProcess), "UpdateRivalName");
         Watch(typeof(MusicSelectMonitor), "SetData");
-        Watch(typeof(MusicSelectMonitor), "SetOptionSummary");
-        Watch(typeof(MusicSelectMonitor), "SetTicketData");
-        Watch(typeof(MusicSelectMonitor), "SetSeasonPointRankingInfo");
-        Watch(typeof(NotesListManager), "CreateScore");
         Watch(typeof(MusicSelectMonitor), "Initialize");
         Watch(typeof(MusicSelectMonitor), "OnStartMusicSelect");
-        WatchAll(typeof(MusicSelectMonitor), "SetUpperMusicInfo");
-        WatchAll(AccessTools.Field(typeof(MusicSelectMonitor), "_genreTabController")?.FieldType, "SortType2Genre");
+        Watch(typeof(NotesListManager), "CreateScore");
         Watch(typeof(DaisyChainList), "Initialize", Type.EmptyTypes);
         Watch(typeof(MusicSelectChainList), "DeployMusicList");
         Watch(typeof(GenreSelectChainList), "DeployGenreList");
@@ -129,44 +112,21 @@ internal static class StallProbe
         Watch(typeof(GameCtrl), "Initialize");
         Watch(typeof(GameCtrl), "CreateNotePool");
         Watch(typeof(GameCtrl), "CreateNoteLuncher");
-        Watch(typeof(NotesReader), "Load");
         Watch(typeof(SoundManager), "MusicPrepare");
-        Watch(typeof(SoundManager), "PlayExecute");
         Watch(typeof(SoundCtrl), "LoadCueSheet");
-        Watch(typeof(SoundCtrl), "Play", new[] { typeof(SoundCtrl.PlaySetting) });
-        Watch(typeof(SoundCtrl), "Execute");
-        Watch(typeof(SoundCtrl), "InitalizeAnalyzer");
-        Watch(typeof(SoundCtrl), "AttachAnalyzerToExPlayer");
-        WatchAll(AccessTools.Field(typeof(MusicSelectMonitor), "_genreTabController")?.FieldType, "Initialize", "GenreTab.Initialize");
-        WatchAll(AccessTools.Field(typeof(MusicSelectMonitor), "_connectMatchingController")?.FieldType, "Initialize", "ConnectMatching.Initialize");
         Watch(typeof(MovieController), "CreateMoviePlayer");
         Watch(typeof(MovieController), "SetMusicMovie");
-        Watch(typeof(MovieController), "SetMovieFile");
-        Watch(typeof(MovieController), "Play");
         Watch(typeof(WebCamManager), "PlayOnly");
-        Watch(typeof(SpecialEffectManager), "Initialize");
-        Watch(typeof(SpecialEffectManager), "InitializeEffect");
 
         Watch(typeof(ResultProcess), "OnStart");
         Watch(typeof(ResultProcess), "OnRelease");
-        Watch(typeof(ResultProcess), "SetPlayResultParam");
         Watch(typeof(ResultMonitor), "Initialize");
         Watch(typeof(ResultMonitor), "SetStartData");
-        Watch(typeof(ResultMonitor), "SetScoreData");
-        Watch(typeof(ResultMonitor), "SetRivalScore");
-        Watch(typeof(ResultMonitor), "TimelineInterpretation");
-        Watch(typeof(ResultTimelineManager), "Initialize");
-        Watch(typeof(UserData), "UpdateUserRate");
-
         Watch(typeof(NextTrackProcess), "OnStart");
         Watch(typeof(NextTrackProcess), "OnRelease");
 
-        WatchAll(typeof(AssetManager), "GetJacketTexture2D", "AssetManager.GetJacket");
         WatchAll(typeof(AssetManager), "GetJacketThumbTexture2D", "AssetManager.GetJacketThumb");
-        WatchAll(typeof(AssetManager), "GetCharacterTexture2D", "AssetManager.GetCharacter");
-        WatchAll(typeof(AssetManager), "GetIconTexture2D", "AssetManager.GetIcon");
         WatchAll(typeof(AssetManager), "GetTabTitleSprite", "AssetManager.GetTabTitle");
-        WatchAll(typeof(AssetManager), "GetPlateTexture2D", "AssetManager.GetPlate");
 
         _buckets = new Bucket[Names.Count];
         MelonLogger.Msg($"[Probe] Armed {MethodIds.Count} methods in {Names.Count} buckets");
@@ -176,14 +136,13 @@ internal static class StallProbe
     {
         if (!_active) return;
         long now = Stopwatch.GetTimestamp();
-        int gc0 = GC.CollectionCount(0);
-        int gc2 = GC.CollectionCount(2);
+        int gc0 = GC.CollectionCount(0), gc2 = GC.CollectionCount(2);
 
-        if (_frameStartTicks != 0 && DualSide.Seeded)
+        if (_frameStartTicks != 0 && DualSideRuntime.Seeded)
         {
             double frameMs = (now - _frameStartTicks) * MsPerTick;
             double rootMs = _rootTrackedTicks * MsPerTick;
-            if (frameMs >= ReportThresholdMs && (DualSide.InSong(0) || DualSide.InSong(1) || rootMs >= ReportThresholdMs))
+            if (frameMs >= ReportThresholdMs && (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1) || rootMs >= ReportThresholdMs))
                 FlushReport(frameMs, rootMs, gc0 - _frameGc0, gc2 - _frameGc2);
         }
 
@@ -200,12 +159,12 @@ internal static class StallProbe
 
     private static void Enter(MethodBase __originalMethod, out int __state)
     {
-        if (!DualSide.Seeded || !MethodIds.TryGetValue(__originalMethod, out int id) || _depth >= Stack.Length)
+        if (!DualSideRuntime.Seeded || !MethodIds.TryGetValue(__originalMethod, out int id) || _depth >= Stack.Length)
         {
             __state = -1;
             return;
         }
-        if (DualSide.Current >= 0) _lastTriggerSide = DualSide.Current;
+        if (DualSideRuntime.Current >= 0) _lastTriggerSide = DualSideRuntime.Current;
         __state = _depth;
         Stack[_depth++] = new StackFrame { Id = id, StartTicks = Stopwatch.GetTimestamp(), ChildTicks = 0 };
     }
@@ -215,10 +174,8 @@ internal static class StallProbe
         if (__state < 0 || _depth <= __state) return;
         long now = Stopwatch.GetTimestamp();
         var frame = Stack[--_depth];
-        long elapsed = now - frame.StartTicks;
-        if (elapsed < 0) elapsed = 0;
-        long self = elapsed - frame.ChildTicks;
-        if (self < 0) self = 0;
+        long elapsed = Math.Max(0, now - frame.StartTicks);
+        long self = Math.Max(0, elapsed - frame.ChildTicks);
 
         ref var bucket = ref _buckets[frame.Id];
         bucket.Calls++;
@@ -233,9 +190,7 @@ internal static class StallProbe
     {
         var items = new List<int>();
         for (int i = 0; i < _buckets.Length; i++)
-        {
             if (_buckets[i].Calls > 0 && _buckets[i].TotalTicks * MsPerTick >= ItemMinMs) items.Add(i);
-        }
         items.Sort((a, b) => _buckets[b].TotalTicks.CompareTo(_buckets[a].TotalTicks));
 
         double otherMs = Math.Max(0.0, frameMs - rootMs);
@@ -246,10 +201,8 @@ internal static class StallProbe
         foreach (int id in items)
         {
             var b = _buckets[id];
-            double tot = b.TotalTicks * MsPerTick;
-            double self = b.SelfTicks * MsPerTick;
-            sb.Append($"\n  {Names[id]}: {tot:0.0}ms (self {self:0.0}ms) x{b.Calls}");
-            if (++shown >= 18) break;
+            sb.Append($"\n  {Names[id]}: {b.TotalTicks * MsPerTick:0.0}ms (self {b.SelfTicks * MsPerTick:0.0}ms) x{b.Calls}");
+            if (++shown >= 14) break;
         }
         MelonLogger.Msg(sb.ToString());
     }

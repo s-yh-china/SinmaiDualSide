@@ -5,15 +5,13 @@ using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using MelonLoader;
-using Monitor;
-using Monitor.MusicSelect.ChainList;
 using UI.DaisyChainList;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Perf;
 
-// Pre-instantiates and pre-awakes standby chain cards on calm non-song frames so song select opens without stalling.
+// Pre-instantiates standby DaisyChainList cards on calm frames and wakes them incrementally during StagedStart.
 internal static class PreparedCards
 {
     private const int PerTemplateCap = 128;
@@ -30,8 +28,7 @@ internal static class PreparedCards
     private static FieldInfo _source, _decoration;
     private static FieldInfo _viewTransformField, _spotArrayField, _animSpotArrayField, _scrollCardField;
     private static FieldInfo _chainObjectListField, _separateObjectListField;
-    private static int _dualTemplateCursor;
-    private static int _hits, _misses;
+    private static int _dualTemplateCursor, _hits, _misses;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
@@ -53,13 +50,9 @@ internal static class PreparedCards
             postfix: new HarmonyMethod(typeof(PreparedCards), nameof(EnsureActiveWhenShown)));
     }
 
-    private static bool SkipAlreadyInitializedList(DaisyChainList __instance)
-    {
-        if (_scrollCardField?.GetValue(__instance) != null
-            && _chainObjectListField?.GetValue(__instance) is List<ChainObject> list && list.Count >= 11)
-            return false;
-        return true;
-    }
+    private static bool SkipAlreadyInitializedList(DaisyChainList __instance) =>
+        !(_scrollCardField?.GetValue(__instance) != null
+          && _chainObjectListField?.GetValue(__instance) is List<ChainObject> list && list.Count >= 11);
 
     // Builds DaisyChainList standby cards incrementally and wakes active slots behind the curtain so first Deploy does not spike.
     internal static bool InitChainStep(DaisyChainList list, int countPerStep, int maxActiveCards = 11)
@@ -77,17 +70,13 @@ internal static class PreparedCards
         var src = _source?.GetValue(list) as ChainObject;
         var sepSrc = _decoration?.GetValue(list) as SeparateBaseChainObject;
         var sepList = _separateObjectListField?.GetValue(list) as List<SeparateBaseChainObject>;
-        if (view == null || src == null)
-        {
-            list.Initialize();
-            return true;
-        }
+        if (view == null || src == null) { list.Initialize(); return true; }
 
         int done = 0;
         while (cards.Count < 11 && done < countPerStep)
         {
             int idx = cards.Count;
-            var card = TakeCard(src, view, wake: idx < maxActiveCards);
+            var card = TakeCore(src, view, wake: idx < maxActiveCards);
             card.name = card.name.Replace("(Clone)", idx.ToString("00"));
             card.SetChainActive(false);
             cards.Add(card);
@@ -103,7 +92,7 @@ internal static class PreparedCards
 
         if (cards.Count >= 11 && _scrollCardField?.GetValue(list) == null)
         {
-            var scroll = TakeCard(src, view, wake: false);
+            var scroll = TakeCore(src, view, wake: false);
             scroll.name = src.name + "_ScrollCard";
             scroll.ResetChain();
             scroll.SetChainActive(false);
@@ -146,16 +135,11 @@ internal static class PreparedCards
     }
 
     private static SeparateBaseChainObject TakeDecoration(SeparateBaseChainObject source, Transform target) =>
-        (SeparateBaseChainObject)TakeCard(source, target, wake: false);
+        (SeparateBaseChainObject)TakeCore(source, target, wake: false);
 
-    private static ChainObject Take(ChainObject source, Transform target)
-    {
-        // When nobody is playing a song, wake cards immediately (matching stock Instantiate) so later Deploy calls during gameplay do not spike.
-        bool wakeNow = !DualSide.Seeded || (!DualSide.InSong(0) && !DualSide.InSong(1));
-        return TakeCard(source, target, wakeNow);
-    }
+    private static ChainObject Take(ChainObject source, Transform target) => TakeCore(source, target, wake: false);
 
-    private static ChainObject TakeCard(ChainObject source, Transform target, bool wake)
+    private static ChainObject TakeCore(ChainObject source, Transform target, bool wake)
     {
         if (_staging != null && source != null && target != null)
         {
@@ -203,7 +187,6 @@ internal static class PreparedCards
         if (DualTemplates.Count == 0) return;
         if (_staging == null)
         {
-            // Keep staging active off-screen so nested Awake() work runs during calm frames, then deactivate each card.
             _staging = new GameObject("SinmaiDualSide.StandbyCards");
             _staging.transform.position = new Vector3(100000f, 100000f, 0f);
             _staging.transform.localScale = Vector3.zero;
@@ -230,17 +213,6 @@ internal static class PreparedCards
             made++;
             if ((Stopwatch.GetTimestamp() - start) * MsPerTick >= FrameBudgetMs) break;
         }
-    }
-
-    internal static bool HasMinStock(int minPerTemplate)
-    {
-        if (!_enabled || DualTemplates.Count == 0) return false;
-        foreach (var tpl in DualTemplates)
-        {
-            if (tpl == null) continue;
-            if (!Slots.TryGetValue(tpl.GetInstanceID(), out var q) || q.Count < minPerTemplate) return false;
-        }
-        return true;
     }
 
     internal static void ReportStats()

@@ -4,13 +4,14 @@ using HarmonyLib;
 using Manager;
 using MelonLoader;
 using Process;
+using SinmaiDualSide.Core;
 using UnityEngine;
 using Object = UnityEngine.Object;
 using Type = System.Type;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Perf;
 
-// Hides released monitor hierarchies off-screen without triggering synchronous OnDisable/Canvas teardown while the other side plays.
+// Retires released monitor hierarchies off-screen while split and destroys them 1/frame on calm non-song frames.
 internal static class DeferredDestroy
 {
     private static readonly Queue<GameObject> Grave = new();
@@ -47,8 +48,7 @@ internal static class DeferredDestroy
     private static void Retire(Object target)
     {
         if (target == null) return;
-        int other = DualSide.Current >= 0 ? 1 - DualSide.Current : -1;
-        if (!DualSide.Seeded || other < 0 || !DualSide.InSong(other) || target is not GameObject go)
+        if (!DualSideRuntime.Seeded || target is not GameObject go)
         {
             Object.Destroy(target);
             return;
@@ -61,7 +61,6 @@ internal static class DeferredDestroy
             return;
         }
 
-        // Hide via transform + Canvas.enabled without SetParent/SetActive(false) to avoid synchronous UI teardown stalls.
         go.transform.localScale = Vector3.zero;
         go.transform.localPosition = new Vector3(100000f, 0f, 0f);
         foreach (var canvas in go.GetComponentsInChildren<Canvas>(false))

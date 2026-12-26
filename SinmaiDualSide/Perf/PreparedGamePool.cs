@@ -10,13 +10,14 @@ using MelonLoader;
 using Monitor;
 using Monitor.Game;
 using Process;
+using SinmaiDualSide.Core;
 using UnityEngine;
 using Object = UnityEngine.Object;
 using Type = System.Type;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Perf;
 
-// Pre-instantiates and pre-awakes GameCtrl note/launcher pools and heavy monitor prefabs on calm non-song frames.
+// Pre-instantiates monitor prefabs, note/launcher pools, and player particles on calm frames to keep GameProcess.OnStart flat.
 internal static class PreparedGamePool
 {
     private const double PoolFrameBudgetMs = 3.5;
@@ -35,15 +36,11 @@ internal static class PreparedGamePool
 
     private static readonly Dictionary<int, Entry> Entries = new();
     private static readonly List<Entry> Order = new();
-    private static GameObject _staging;
-    private static GameObject _canvasStaging;
-    private static int _cursor;
-    private static bool _gameNotesRegistered;
-    private static bool _spritesPreloaded;
-    private static FieldInfo _resultBgCanvasField;
-    private static FieldInfo _resultMainField;
+    private static GameObject _staging, _canvasStaging;
+    private static int _cursor, _poolHits, _poolMisses, _monHits, _monMisses;
+    private static bool _gameNotesRegistered, _spritesPreloaded;
+    private static FieldInfo _resultBgCanvasField, _resultMainField;
     private static FieldInfo _tePlayingIdxField, _teParticlesField, _teControllersField;
-    private static int _poolHits, _poolMisses, _monHits, _monMisses;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
@@ -67,13 +64,9 @@ internal static class PreparedGamePool
 
         var preloaderAwake = AccessTools.Method(typeof(GameSpritePreLoader), "Awake", Type.EmptyTypes);
         if (preloaderAwake != null)
-        {
-            h.Patch(preloaderAwake,
-                prefix: new HarmonyMethod(typeof(PreparedGamePool), nameof(BeforeSpritePreLoaderAwake)),
+            h.Patch(preloaderAwake, prefix: new HarmonyMethod(typeof(PreparedGamePool), nameof(BeforeSpritePreLoaderAwake)),
                 postfix: new HarmonyMethod(typeof(PreparedGamePool), nameof(AfterSpritePreLoaderAwake)));
-        }
 
-        // Skip redundant particle/judge PreLoad() replay once shaders/textures are resident on GPU.
         var skipPreload = new HarmonyMethod(typeof(PreparedGamePool), nameof(SkipRedundantPreLoad));
         foreach (var t in new[] { typeof(TouchEffect), typeof(JudgeGrade), typeof(JudgeTouchGrade), typeof(SlideJudge) })
         {
@@ -81,7 +74,6 @@ internal static class PreparedGamePool
             if (m != null) h.Patch(m, prefix: skipPreload);
         }
 
-        // Skip redundant UI/character instantiation on the hidden inactive ResultMonitor while split.
         var skipInactive = new HarmonyMethod(typeof(PreparedGamePool), nameof(SkipInactiveResultMonitor));
         foreach (string name in new[] { "InitRivalScore", "SetRivalScore", "SetStartData" })
         {
@@ -90,20 +82,19 @@ internal static class PreparedGamePool
         }
     }
 
-    private static bool SkipRedundantPreLoad() => !(DualSide.Seeded && _spritesPreloaded);
+    private static bool SkipRedundantPreLoad() => !(DualSideRuntime.Seeded && _spritesPreloaded);
+    private static bool SkipInactiveResultMonitor(ResultMonitor __instance) => !DualSideRuntime.Seeded || __instance.IsActive();
 
-    // Once shaders/textures are GPU-resident, mount pooled particles inactive without triggering 41x7 synchronous Play() calls.
     private static bool FastSetUpParticle(TouchEffect __instance, int monitorIndex)
     {
-        if (!DualSide.Seeded || !_spritesPreloaded || _teParticlesField == null || _teControllersField == null) return true;
+        if (!DualSideRuntime.Seeded || !_spritesPreloaded || _teParticlesField == null || _teControllersField == null) return true;
         if (_teParticlesField.GetValue(__instance) is not GameObject[] roots || roots.Length < 7) return true;
         if (_teControllersField.GetValue(__instance) is not Array ctrls || ctrls.Length < 7) return true;
         var ctrlType = _teControllersField.FieldType.GetElementType();
         if (ctrlType == null) return true;
 
         var opt = Singleton<GamePlayManager>.Instance.GetGameScore(monitorIndex).UserOption;
-        int tap = (int)opt.TapDesign;
-        int hold = (int)opt.HoldDesign;
+        int tap = (int)opt.TapDesign, hold = (int)opt.HoldDesign;
         var parent = __instance.transform;
         _tePlayingIdxField?.SetValue(__instance, -1);
 
@@ -132,14 +123,9 @@ internal static class PreparedGamePool
         if (_spritesPreloaded) return;
         _spritesPreloaded = true;
         foreach (string dir in new[] { "Process/Game/Sprites", "Textures/hy", "Textures/me" })
-        {
             foreach (var tex in Resources.LoadAll<Texture2D>(dir))
                 if (tex != null) tex.hideFlags |= HideFlags.DontUnloadUnusedAsset;
-        }
     }
-
-    private static bool SkipInactiveResultMonitor(ResultMonitor __instance) =>
-        !DualSide.Seeded || __instance.IsActive();
 
     internal static void WarmPlayerParticles()
     {
@@ -148,18 +134,12 @@ internal static class PreparedGamePool
         {
             var u = Singleton<UserDataManager>.Instance.GetUserData(p);
             if (u == null || !u.IsEntry) continue;
-            int tap = (int)u.Option.TapDesign;
-            int hold = (int)u.Option.HoldDesign;
-            if (GameParticleContainer.TapEffect != null && tap >= 0 && tap < GameParticleContainer.TapEffect.Length)
-                Register(GameParticleContainer.TapEffect[tap], 126);
-            if (GameParticleContainer.TapExEffect != null && tap >= 0 && tap < GameParticleContainer.TapExEffect.Length)
-                Register(GameParticleContainer.TapExEffect[tap], 126);
-            if (GameParticleContainer.BreakEffect != null && tap >= 0 && tap < GameParticleContainer.BreakEffect.Length)
-                Register(GameParticleContainer.BreakEffect[tap], 126);
-            if (GameParticleContainer.HoldEffect != null && hold >= 0 && hold < GameParticleContainer.HoldEffect.Length)
-                Register(GameParticleContainer.HoldEffect[hold], 126);
-            if (GameParticleContainer.HoldReleaseEffect != null && hold >= 0 && hold < GameParticleContainer.HoldReleaseEffect.Length)
-                Register(GameParticleContainer.HoldReleaseEffect[hold], 126);
+            int tap = (int)u.Option.TapDesign, hold = (int)u.Option.HoldDesign;
+            if (GameParticleContainer.TapEffect != null && tap >= 0 && tap < GameParticleContainer.TapEffect.Length) Register(GameParticleContainer.TapEffect[tap], 126);
+            if (GameParticleContainer.TapExEffect != null && tap >= 0 && tap < GameParticleContainer.TapExEffect.Length) Register(GameParticleContainer.TapExEffect[tap], 126);
+            if (GameParticleContainer.BreakEffect != null && tap >= 0 && tap < GameParticleContainer.BreakEffect.Length) Register(GameParticleContainer.BreakEffect[tap], 126);
+            if (GameParticleContainer.HoldEffect != null && hold >= 0 && hold < GameParticleContainer.HoldEffect.Length) Register(GameParticleContainer.HoldEffect[hold], 126);
+            if (GameParticleContainer.HoldReleaseEffect != null && hold >= 0 && hold < GameParticleContainer.HoldReleaseEffect.Length) Register(GameParticleContainer.HoldReleaseEffect[hold], 126);
         }
     }
 
@@ -175,8 +155,7 @@ internal static class PreparedGamePool
         if (_canvasStaging == null)
         {
             _canvasStaging = new GameObject("SinmaiDualSide.MonitorStaging", typeof(Canvas));
-            var canvas = _canvasStaging.GetComponent<Canvas>();
-            canvas.enabled = false;
+            _canvasStaging.GetComponent<Canvas>().enabled = false;
             _canvasStaging.transform.position = new Vector3(100000f, 100000f, 0f);
             _canvasStaging.transform.localScale = Vector3.zero;
             Object.DontDestroyOnLoad(_canvasStaging);
@@ -203,14 +182,9 @@ internal static class PreparedGamePool
         EnsureStaging();
         Register(prefab, count, isMonitor: true);
 
-        // Also warm the inner GameCtrl prefab embedded on GameMonitor.
         var gm = prefab.GetComponent<GameMonitor>();
-        if (gm != null)
-        {
-            var ctrlField = AccessTools.Field(typeof(GameMonitor), "GameContrullerPrefub");
-            if (ctrlField?.GetValue(gm) is GameObject ctrlPrefab)
-                Register(ctrlPrefab, 4, isMonitor: false);
-        }
+        if (gm != null && AccessTools.Field(typeof(GameMonitor), "GameContrullerPrefub")?.GetValue(gm) is GameObject ctrlPrefab)
+            Register(ctrlPrefab, 4, isMonitor: false);
     }
 
     internal static void RegisterGameNotes()
@@ -221,7 +195,6 @@ internal static class PreparedGamePool
         _gameNotesRegistered = true;
         EnsureStaging();
 
-        // Launcher / judge / effect prefabs (3 songs worth of standby capacity).
         Register(GameNotePrefabContainer.NoteLauncher, 24);
         Register(GameNotePrefabContainer.TouchBLauncher, 24);
         Register(GameNotePrefabContainer.TouchELauncher, 24);
@@ -235,7 +208,6 @@ internal static class PreparedGamePool
         Register(GameNotePrefabContainer.TouchReserve, 100);
         Register(GameNotePrefabContainer.TrackSkip, 3);
 
-        // Note pool prefabs (3 songs worth of standby capacity).
         Register(GameNotePrefabContainer.Tap, 240);
         Register(GameNotePrefabContainer.Hold, 240);
         Register(GameNotePrefabContainer.BreakHold, 240);
@@ -253,20 +225,14 @@ internal static class PreparedGamePool
         Register(GameNotePrefabContainer.Arrow, 1600);
         Register(GameNotePrefabContainer.BreakArrow, 1600);
 
-        // Particle prefabs instantiated 41x7=287 times inside TouchEffect.SetUpParticle.
         if (GameParticleContainer.TouchEffect == null) GameParticleContainer.Initialize();
         Register(GameParticleContainer.TouchEffect, 126);
         Register(GameParticleContainer.CenterEffect, 126);
-        if (GameParticleContainer.TapEffect != null && GameParticleContainer.TapEffect.Length > 0)
-            Register(GameParticleContainer.TapEffect[0], 126);
-        if (GameParticleContainer.TapExEffect != null && GameParticleContainer.TapExEffect.Length > 0)
-            Register(GameParticleContainer.TapExEffect[0], 126);
-        if (GameParticleContainer.BreakEffect != null && GameParticleContainer.BreakEffect.Length > 0)
-            Register(GameParticleContainer.BreakEffect[0], 126);
-        if (GameParticleContainer.HoldEffect != null && GameParticleContainer.HoldEffect.Length > 0)
-            Register(GameParticleContainer.HoldEffect[0], 126);
-        if (GameParticleContainer.HoldReleaseEffect != null && GameParticleContainer.HoldReleaseEffect.Length > 0)
-            Register(GameParticleContainer.HoldReleaseEffect[0], 126);
+        if (GameParticleContainer.TapEffect is { Length: > 0 }) Register(GameParticleContainer.TapEffect[0], 126);
+        if (GameParticleContainer.TapExEffect is { Length: > 0 }) Register(GameParticleContainer.TapExEffect[0], 126);
+        if (GameParticleContainer.BreakEffect is { Length: > 0 }) Register(GameParticleContainer.BreakEffect[0], 126);
+        if (GameParticleContainer.HoldEffect is { Length: > 0 }) Register(GameParticleContainer.HoldEffect[0], 126);
+        if (GameParticleContainer.HoldReleaseEffect is { Length: > 0 }) Register(GameParticleContainer.HoldReleaseEffect[0], 126);
 
         MelonLogger.Msg($"[DualSide] PreparedGamePool armed: {Order.Count} prefabs");
     }
@@ -279,16 +245,13 @@ internal static class PreparedGamePool
         double budgetMs = inSong ? InSongFrameBudgetMs : PoolFrameBudgetMs;
         int maxItems = inSong ? MaxInSongItemsPerFrame : MaxPoolItemsPerFrame;
         long start = Stopwatch.GetTimestamp();
-        int made = 0;
-        int checkedCount = 0;
+        int made = 0, checkedCount = 0;
         while (checkedCount < Order.Count && made < maxItems)
         {
             var entry = Order[_cursor++ % Order.Count];
             checkedCount++;
             if (entry.Prefab == null || entry.Ready.Count >= entry.TargetCount) continue;
             if (inSong && entry.IsMonitor) continue;
-
-            // Monitors are heavier; create at most 1 per calm frame and stop immediately after.
             if (entry.IsMonitor && made > 0) break;
 
             try
@@ -311,27 +274,12 @@ internal static class PreparedGamePool
         }
     }
 
-    private static GameObject GetGameObject(Object obj)
-    {
-        if (obj is GameObject go) return go;
-        if (obj is Component c) return c.gameObject;
-        return null;
-    }
-
-    private static Transform GetTransform(Object obj)
-    {
-        if (obj is GameObject go) return go.transform;
-        if (obj is Component c) return c.transform;
-        return null;
-    }
+    private static GameObject GetGameObject(Object obj) => obj is GameObject go ? go : (obj as Component)?.gameObject;
+    private static Transform GetTransform(Object obj) => obj is GameObject go ? go.transform : (obj as Component)?.transform;
 
     private static bool BeforeCreateMonitor(ProcessBase __instance, GameObject prefs, Transform parent, ref GameObject __result)
     {
-        if (StagedStart.TryTakePreMonitor(__instance, out var preMon))
-        {
-            __result = preMon;
-            return false;
-        }
+        if (StagedStart.TryTakePreMonitor(__instance, out var preMon)) { __result = preMon; return false; }
         if (prefs == null || parent == null || _canvasStaging == null) return true;
         if (!Entries.TryGetValue(prefs.GetInstanceID(), out var entry) || !entry.IsMonitor || entry.Ready.Count == 0)
         {
@@ -343,8 +291,7 @@ internal static class PreparedGamePool
         {
             if (entry.Ready.Dequeue() is GameObject go && go != null && go.transform.parent == _canvasStaging.transform)
             {
-                // Keep Main and background Canvas disabled before waking root on hidden seats or staged ResultMonitor wakes.
-                if ((DualSide.IsHiddenContainer(parent) || StagedStart.DeferResultMonitorSubtrees) && go.GetComponent<ResultMonitor>() is { } rm)
+                if ((DualSideRuntime.IsHiddenContainer(parent) || StagedStart.DeferResultMonitorSubtrees) && go.GetComponent<ResultMonitor>() is { } rm)
                 {
                     if (_resultBgCanvasField?.GetValue(rm) is GameObject bg) bg.SetActive(false);
                     if (_resultMainField?.GetValue(rm) is CanvasGroup main) main.gameObject.SetActive(false);
@@ -365,10 +312,8 @@ internal static class PreparedGamePool
 
     private static IEnumerable<CodeInstruction> PatchNotePool(IEnumerable<CodeInstruction> original) =>
         ReplaceInstantiate(original, AccessTools.Method(typeof(PreparedGamePool), nameof(TakeInactive)));
-
     private static IEnumerable<CodeInstruction> PatchNoteLauncher(IEnumerable<CodeInstruction> original) =>
         ReplaceInstantiate(original, AccessTools.Method(typeof(PreparedGamePool), nameof(TakeLauncher)));
-
     private static IEnumerable<CodeInstruction> PatchGameMonitorInit(IEnumerable<CodeInstruction> original) =>
         ReplaceInstantiate(original, AccessTools.Method(typeof(PreparedGamePool), nameof(TakeActive)));
 
@@ -377,22 +322,17 @@ internal static class PreparedGamePool
         foreach (var op in original)
         {
             if (op.opcode == OpCodes.Call && op.operand is MethodInfo call
-                && call.DeclaringType == typeof(Object)
-                && call.Name == nameof(Object.Instantiate)
-                && call.IsGenericMethod)
+                && call.DeclaringType == typeof(Object) && call.Name == nameof(Object.Instantiate) && call.IsGenericMethod)
             {
                 var p = call.GetParameters();
                 if (p.Length == 2 && p[0].ParameterType == call.ReturnType && p[1].ParameterType == typeof(Transform))
-                {
                     op.operand = replacementOpenGeneric.MakeGenericMethod(call.GetGenericArguments());
-                }
             }
             yield return op;
         }
     }
 
-    public static T TakeInactive<T>(T original, Transform parent) where T : Object =>
-        TakeCore(original, parent, activate: false);
+    public static T TakeInactive<T>(T original, Transform parent) where T : Object => TakeCore(original, parent, activate: false);
 
     public static T TakeActive<T>(T original, Transform parent) where T : Object
     {
@@ -403,7 +343,6 @@ internal static class PreparedGamePool
 
     public static T TakeLauncher<T>(T original, Transform parent) where T : Object
     {
-        // JudgeGrade and JudgeTouchGrade are immediately SetActive(false) by GameCtrl.CreateNoteLuncher.
         bool keepInactive = typeof(T) == typeof(JudgeGrade) || typeof(T) == typeof(JudgeTouchGrade);
         return TakeCore(original, parent, activate: !keepInactive);
     }

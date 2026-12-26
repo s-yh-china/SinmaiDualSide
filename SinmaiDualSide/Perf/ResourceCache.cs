@@ -10,9 +10,9 @@ using UnityEngine;
 using Object = UnityEngine.Object;
 using Type = System.Type;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Perf;
 
-// Caches repeated Resources.Load / Resources.LoadAll lookups in heavy page transitions so Unity never rescans resources.assets mid-song.
+// Caches repeated Resources.Load / Resources.LoadAll lookups in heavy page transitions so Unity never rescans resources.assets.
 internal static class ResourceCache
 {
     private static readonly Dictionary<string, Object> SingleCache = new(StringComparer.Ordinal);
@@ -62,8 +62,7 @@ internal static class ResourceCache
     {
         if (string.IsNullOrEmpty(path)) return Array.Empty<T>();
         string key = typeof(T).FullName + "|" + path;
-        if (AllCache.TryGetValue(key, out var cached))
-            return (T[])cached;
+        if (AllCache.TryGetValue(key, out var cached)) return (T[])cached;
         var assets = Resources.LoadAll<T>(path) ?? Array.Empty<T>();
         for (int i = 0; i < assets.Length; i++)
             if (assets[i] != null) assets[i].hideFlags |= HideFlags.DontUnloadUnusedAsset;

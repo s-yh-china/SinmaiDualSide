@@ -1,7 +1,7 @@
 using MelonLoader;
-using SinmaiDualSide;
+using SinmaiDualSide.Core;
 
-[assembly: MelonInfo(typeof(SinmaiDualSideMod), "SinmaiDualSide", "1.0.0", "violetc")]
+[assembly: MelonInfo(typeof(SinmaiDualSide.SinmaiDualSideMod), "SinmaiDualSide", "1.0.0", "violetc")]
 [assembly: MelonGame("sega-interactive", "Sinmai")]
 [assembly: HarmonyDontPatchAll]
 
@@ -11,7 +11,7 @@ public sealed class SinmaiDualSideMod : MelonMod
 {
     public override void OnInitializeMelon()
     {
-        DualSide.Install(HarmonyInstance);
-        LoggerInstance.Msg("SinmaiDualSide Initialized.");
+        DualSideRuntime.Install(HarmonyInstance);
+        MelonLogger.Msg("SinmaiDualSide Initialized.");
     }
 }

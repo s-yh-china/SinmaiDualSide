@@ -7,7 +7,7 @@ using Manager;
 using Mecha;
 using Type = System.Type;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Core;
 
 // Masks the inactive player's input rows and blocks foreign LED/lamp writes during each side's turn.
 internal static class SideInput
@@ -108,7 +108,7 @@ internal static class SideInput
         for (int i = 0; i < _lists.Length; i++) _lists[i][player] = _keptLists[i];
     }
 
-    private static bool Foreign(int player) => DualSide.Current >= 0 && player != DualSide.Current;
+    private static bool Foreign(int player) => DualSideRuntime.Current >= 0 && player != DualSideRuntime.Current;
     private static bool OwnPanel(uint side, ref bool __result) { if (!Foreign((int)side)) return true; __result = false; return false; }
     private static bool OwnSlide(uint playerID, ref bool __result) { if (!Foreign((int)playerID)) return true; __result = false; return false; }
     private static bool OwnBoard(Bd15070_4IF.InitParam ____initParam) => !Foreign(____initParam.index);

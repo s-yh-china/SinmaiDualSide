@@ -6,8 +6,10 @@ using Process;
 using Process.Information;
 using Process.ModeSelect;
 using Process.MusicSelectInfo;
+using SinmaiDualSide.Audio;
+using SinmaiDualSide.Core;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Core;
 
 internal enum SidePhase
 {
@@ -79,22 +81,22 @@ internal static class SidePhaseTracker
         }
     }
 
-    private static int ActiveSide => DualSide.Current == 1 ? 1 : 0;
+    private static int ActiveSide => DualSideRuntime.Current == 1 ? 1 : 0;
 
     private static void OnProcessStart(object __instance)
     {
         if (__instance == null || !Tracked.TryGetValue(__instance.GetType(), out var phase)) return;
-        var side = ActiveSide;
+        int side = ActiveSide;
         CurrentPhase[side] = phase;
         CurrentOwner[side] = __instance;
         if (phase == SidePhase.Game) MusicClock.Begin();
-        DualSide.Report(phase);
+        DualSideRuntime.Report(phase);
     }
 
     private static void OnProcessRelease(object __instance)
     {
         if (__instance == null || !Tracked.TryGetValue(__instance.GetType(), out var phase)) return;
-        var side = ActiveSide;
+        int side = ActiveSide;
         if (phase == SidePhase.Game) MusicClock.End();
         if (ReferenceEquals(CurrentOwner[side], __instance))
         {

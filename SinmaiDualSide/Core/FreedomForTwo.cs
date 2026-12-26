@@ -7,7 +7,7 @@ using Monitor.ModeSelect;
 using Process;
 using Type = System.Type;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Core;
 
 // Unlocks FREEDOM mode for two players and keeps both monitors' timers and time-up animations working.
 internal static class FreedomForTwo
@@ -68,5 +68,5 @@ internal static class FreedomForTwo
         if (!__state && ___isAddAnim && Next(__instance) == NextTrackProcess.NextTrackMode.FreedomTimeup && Two) Tracks(__instance)[1].PlayAnimIn();
     }
 
-    private static bool CardEndsIt() => !DualSide.Seeded;
+    private static bool CardEndsIt() => !DualSideRuntime.Seeded;
 }

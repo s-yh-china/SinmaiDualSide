@@ -13,7 +13,7 @@ using MelonLoader.Utils;
 using NotesManager = Manager.NotesManager;
 using Type = System.Type;
 
-namespace SinmaiDualSide;
+namespace SinmaiDualSide.Audio;
 
 // Locks each side's note clock to its CRI audio-synced timer so cross-side page stalls do not leave audio/chart drifted.
 internal static class MusicClock
@@ -103,11 +103,7 @@ internal static class MusicClock
     private static void Sample()
     {
         if (!_armed || !_songHold) return;
-        try
-        {
-            long audio = _playback.GetTimeSyncedWithAudio();
-            Hold(audio);
-        }
+        try { Hold(_playback.GetTimeSyncedWithAudio()); }
         catch (Exception ex) { _armed = false; MelonLogger.Warning($"[DualSide] MusicClock sample failed: {ex.Message}"); }
     }
 
