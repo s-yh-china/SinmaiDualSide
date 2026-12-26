@@ -1,0 +1,117 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
+using Monitor.MusicSelect.ChainList;
+using UI.DaisyChainList;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+namespace SinmaiDualSide;
+
+// Pre-instantiates fresh inactive chain cards during calm non-song frames so song select opens without stalling.
+internal static class PreparedCards
+{
+    private static readonly Dictionary<int, Queue<ChainObject>> Slots = new();
+    private static readonly List<ChainObject> DualTemplates = new();
+    private static GameObject _staging;
+    private static bool _enabled;
+    private static FieldInfo _source, _decoration;
+    private static int _dualTemplateCursor;
+
+    internal static void Install(HarmonyLib.Harmony h)
+    {
+        _source = AccessTools.Field(typeof(DaisyChainList), "_originalChainObject");
+        _decoration = AccessTools.Field(typeof(DaisyChainList), "_originalSeparateChainObject");
+        if (_source?.FieldType != typeof(ChainObject) || _decoration?.FieldType != typeof(SeparateBaseChainObject)) return;
+        var site = AccessTools.DeclaredMethod(typeof(DaisyChainList), "Initialize", Type.EmptyTypes);
+        if (site == null || site.ReturnType != typeof(void)) return;
+        h.Patch(site, transpiler: new HarmonyMethod(typeof(PreparedCards), nameof(UseStandby)));
+    }
+
+    private static IEnumerable<CodeInstruction> UseStandby(IEnumerable<CodeInstruction> original)
+    {
+        var code = new List<CodeInstruction>(original);
+        var sites = new List<CodeInstruction>();
+        CodeInstruction ornament = null;
+        int ornaments = 0;
+        foreach (var op in code)
+        {
+            if (op.opcode != OpCodes.Call || op.operand is not MethodInfo call || call.DeclaringType != typeof(Object)
+                || call.Name != nameof(Object.Instantiate) || !call.IsGenericMethod)
+                continue;
+            var p = call.GetParameters();
+            if (p.Length != 2 || p[0].ParameterType != call.ReturnType || p[1].ParameterType != typeof(Transform)) continue;
+            if (call.ReturnType == typeof(ChainObject)) sites.Add(op);
+            if (call.ReturnType == typeof(SeparateBaseChainObject)) { ++ornaments; ornament = op; }
+        }
+        _enabled = sites.Count == 2 && ornaments == 1;
+        if (_enabled)
+        {
+            var take = AccessTools.DeclaredMethod(typeof(PreparedCards), nameof(Take));
+            foreach (var site in sites) site.operand = take;
+            ornament.operand = AccessTools.DeclaredMethod(typeof(PreparedCards), nameof(TakeDecoration));
+        }
+        return code;
+    }
+
+    private static SeparateBaseChainObject TakeDecoration(SeparateBaseChainObject source, Transform target) =>
+        (SeparateBaseChainObject)Take(source, target);
+
+    private static ChainObject Take(ChainObject source, Transform target)
+    {
+        if (_staging != null && source != null && target != null
+            && Slots.TryGetValue(source.GetInstanceID(), out var queue) && queue.Count != 0)
+        {
+            var item = queue.Dequeue();
+            if (item != null && item.transform.parent == _staging.transform)
+            {
+                item.transform.SetParent(target, false);
+                return item;
+            }
+        }
+        return Object.Instantiate(source, target);
+    }
+
+    internal static void BeginDualPool(GameObject prefab)
+    {
+        if (!_enabled || prefab == null) return;
+        DualTemplates.Clear();
+        void AddTemplate(ChainObject src)
+        {
+            if (src == null || src.gameObject.scene.IsValid() || src.transform.IsChildOf(prefab.transform)) return;
+            int id = src.GetInstanceID();
+            if (!Slots.ContainsKey(id)) Slots.Add(id, new Queue<ChainObject>(32));
+            if (!DualTemplates.Contains(src)) DualTemplates.Add(src);
+        }
+        foreach (var list in prefab.GetComponentsInChildren<DaisyChainList>(true))
+        {
+            if (list is not (MenuChainList or GenreSelectChainList or MusicSelectDaisyChainList)) continue;
+            AddTemplate(_source.GetValue(list) as ChainObject);
+            AddTemplate(_decoration.GetValue(list) as SeparateBaseChainObject);
+        }
+        if (DualTemplates.Count == 0) return;
+        if (_staging == null)
+        {
+            _staging = new GameObject("SinmaiDualSide.StandbyCards");
+            _staging.SetActive(false);
+            Object.DontDestroyOnLoad(_staging);
+        }
+    }
+
+    internal static void StepDualPool()
+    {
+        if (!_enabled || DualTemplates.Count == 0 || _staging == null || Time.unscaledDeltaTime > 0.020f) return;
+        for (int n = 0; n < DualTemplates.Count; n++)
+        {
+            var tpl = DualTemplates[_dualTemplateCursor++ % DualTemplates.Count];
+            if (tpl == null) continue;
+            int id = tpl.GetInstanceID();
+            if (!Slots.TryGetValue(id, out var q)) { q = new Queue<ChainObject>(32); Slots[id] = q; }
+            if (q.Count >= 28) continue;
+            q.Enqueue(Object.Instantiate(tpl, _staging.transform));
+            return;
+        }
+    }
+}

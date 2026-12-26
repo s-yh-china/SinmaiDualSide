@@ -1,0 +1,17 @@
+# 构建产物
+Build/
+bin/
+obj/
+
+# IDE
+.vs/
+.idea/
+*.user
+*.DotSettings.user
+
+# 临时/部署回滚点
+.tmp-*/
+
+SinmaiDualSide/Libs/Assembly-CSharp.dll
+SinmaiDualSide/Libs/Assembly-CSharp-firstpass.dll
+SinmaiDualSide/Libs/AMDaemon.NET.dll
