@@ -53,6 +53,7 @@ internal static class BenchRunner
     private static readonly FieldInfo ScreenDictField = AccessTools.Field(typeof(ScreenManager), "_screens");
     private static readonly FieldInfo EntryScreenButtonsField = AccessTools.Field(typeof(EntryScreen), "Buttons");
     private static readonly FieldInfo PhotoSeqField = AccessTools.Field(typeof(PhotoShootProcess), "_photoSequences");
+    private static readonly FieldInfo GameSeqField = AccessTools.Field(typeof(GameProcess), "_sequence");
 
     private static readonly HashSet<JvsButtonID> HeldButtons = new();
     private static readonly HashSet<JvsButtonID> TriggerButtons = new();
@@ -77,6 +78,8 @@ internal static class BenchRunner
     private static bool _waitingCatDelta;
     private static bool _p2SkipSent;
     private static int _p2PostScrolls;
+    private static float _p1PlaySince = -1f;
+    private static float _p2PlaySince = -1f;
     private static string _lastBootLog = string.Empty;
 
     internal static void Install(HarmonyLib.Harmony h)
@@ -374,20 +377,34 @@ internal static class BenchRunner
         }
     }
 
+    private static bool IsInGamePlay(ProcessManager mgr)
+    {
+        var gp = FindProcess<GameProcess>(mgr);
+        return gp != null && GameSeqField?.GetValue(gp)?.ToString() == "Play";
+    }
+
     private static void StepStart2P(float now)
     {
-        if (FindProcess<GameProcess>(_mgrB) != null)
+        if (IsInGamePlay(_mgrB))
         {
-            if (now - _stageAt < 2.0f) return;
+            if (_p2PlaySince < 0f)
+            {
+                _p2PlaySince = now;
+                MelonLogger.Msg("[Bench] 2P entered GameSequence.Play, waiting 4s before driving 1P");
+                return;
+            }
+            if (now - _p2PlaySince < 4.0f) return;
             _p1Sub = P1Sub.EnterMusic;
             _scrollDone = 0;
             _catDone = 0;
             _waitingScrollDelta = false;
             _waitingCatDelta = false;
-            SetStage(Stage.Drive1P, now, "2P in GameProcess");
+            _p1PlaySince = -1f;
+            SetStage(Stage.Drive1P, now, "2P actively playing");
             _nextActionAt = now + 0.8f;
             return;
         }
+        _p2PlaySince = -1f;
 
         if (FindProcess<MusicSelectProcess>(_mgrB) != null)
         {
@@ -398,15 +415,22 @@ internal static class BenchRunner
 
     private static void StepDrive1P(float now)
     {
-        if (FindProcess<GameProcess>(_mgrA) != null)
+        if (IsInGamePlay(_mgrA))
         {
-            if (now - _stageAt < 2.0f) return;
+            if (_p1PlaySince < 0f)
+            {
+                _p1PlaySince = now;
+                MelonLogger.Msg("[Bench] 1P entered GameSequence.Play, waiting 5s before finishing 2P");
+                return;
+            }
+            if (now - _p1PlaySince < 5.0f) return;
             _p2SkipSent = false;
             _p2PostScrolls = 0;
-            SetStage(Stage.Finish2P, now, "1P in GameProcess");
-            _nextActionAt = now + 1.2f;
+            SetStage(Stage.Finish2P, now, "1P actively playing");
+            _nextActionAt = now + 1.0f;
             return;
         }
+        _p1PlaySince = -1f;
 
         var msp = FindProcess<MusicSelectProcess>(_mgrA);
         if (msp == null || !IsMusicSelectReady(msp, 0, out var page)) return;
