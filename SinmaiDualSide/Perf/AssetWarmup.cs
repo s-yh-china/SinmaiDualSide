@@ -3,6 +3,8 @@ using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
+using MAI2.Util;
+using Manager;
 using MelonLoader;
 using Monitor;
 using Monitor.MusicSelect.ChainList;
@@ -33,7 +35,9 @@ internal static class AssetWarmup
             AccessTools.Method(typeof(MusicSelectProcess), "OnStart", Type.EmptyTypes),
             AccessTools.Method(typeof(MusicSelectMonitor), nameof(MusicSelectMonitor.Initialize), [typeof(int), typeof(bool)]),
             AccessTools.Method(typeof(MusicSelectChainList), nameof(MusicSelectChainList.AdvancedInitialize)),
-            AccessTools.Method(typeof(ResultProcess), "OnStart", Type.EmptyTypes)
+            AccessTools.Method(typeof(ResultProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(NextTrackProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(FadeProcess), "OnStart", Type.EmptyTypes)
         };
         foreach (var m in targets)
             if (m != null) h.Patch(m, transpiler: trans);
@@ -121,19 +125,22 @@ internal static class AssetWarmup
     private static IEnumerator WarmRoutine()
     {
         yield return null;
-        string[] prefabs =
+        var isFesta = Singleton<FestaManager>.Instance.IsFestaAppearance();
+        (string Path, int Count)[] prefabs =
         [
-            "Process/MusicSelect/MusicSelectProcess",
-            "Process/TrackStart/TrackStartProcess",
-            "Process/Game/GameProcess",
-            "Process/Result/ResultProcess",
-            "Process/NextTrack/NextTrackProcess",
-            "Process/ChangeScreen/Prefabs/ChangeScreen_01",
-            "Process/ChangeScreen/Prefabs/Sub_ChangeScreen"
+            ("Process/MusicSelect/MusicSelectProcess", 4),
+            ("Process/TrackStart/TrackStartProcess", 4),
+            ("Process/Game/GameProcess", 4),
+            ("Process/Result/ResultProcess", 4),
+            ("Process/NextTrack/NextTrackProcess", 4),
+            ("Process/Fade/FadeProcess", 8),
+            ("Process/ChangeScreen/Prefabs/ChangeScreen_01", isFesta ? 2 : 8),
+            ("Process/ChangeScreen/Prefabs/ChangeScreen_03", isFesta ? 8 : 2),
+            ("Process/ChangeScreen/Prefabs/Sub_ChangeScreen", 8)
         ];
         GameObject musicSelectPrefab = null;
         var pinned = 0;
-        foreach (var path in prefabs)
+        foreach (var (path, count) in prefabs)
         {
             while (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1)) yield return null;
             var req = Resources.LoadAsync<GameObject>(path);
@@ -145,7 +152,7 @@ internal static class AssetWarmup
                 SingleCache[typeof(GameObject).FullName + "|" + path] = go;
                 pinned++;
                 if (path.EndsWith("MusicSelectProcess", StringComparison.Ordinal)) musicSelectPrefab = go;
-                PreparedGamePool.RegisterMonitorPrefab(go, 4);
+                PreparedGamePool.RegisterMonitorPrefab(go, count);
             }
             yield return null;
         }
