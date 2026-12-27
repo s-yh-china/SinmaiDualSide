@@ -134,10 +134,10 @@ internal static class SidecarInputBridge
         _prevTouch = touch;
 
         if (touch == 0) return;
-        if (TpNowField?.GetValue(null) is ulong[] tpNow && tpNow.Length >= 2)
+        if (TpNowField?.GetValue(null) is ulong[] { Length: >= 2 } tpNow)
         {
             tpNow[1] |= touch;
-            if (TpCounterNowField?.GetValue(null) is uint[] counters && counters.Length >= 2)
+            if (TpCounterNowField?.GetValue(null) is uint[] { Length: >= 2 } counters)
                 counters[1]++;
         }
     }
@@ -145,13 +145,13 @@ internal static class SidecarInputBridge
     internal static bool IsButtonRaw(JvsButtonID button)
     {
         var idx = MapSeat1Button(button);
-        return idx >= 0 && (_curButtons & (1 << idx)) != 0;
+        return idx >= 0 && (_curButtons & 1 << idx) != 0;
     }
 
     internal static bool IsButtonTrigger(JvsButtonID button)
     {
         var idx = MapSeat1Button(button);
-        return idx >= 0 && (_trigButtons & (1 << idx)) != 0;
+        return idx >= 0 && (_trigButtons & 1 << idx) != 0;
     }
 
     private static int MapSeat1Button(JvsButtonID button) => button switch

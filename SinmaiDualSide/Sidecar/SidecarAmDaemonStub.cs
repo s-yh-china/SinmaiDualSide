@@ -16,6 +16,7 @@ namespace SinmaiDualSide.Sidecar;
 
 // Managed-boundary AMDaemon / hardware stub so the Sidecar process boots cleanly without amdaemon.exe or mai2hook.dll.
 [SuppressMessage("ReSharper", "InconsistentNaming")]
+[SuppressMessage("ReSharper", "RedundantAssignment")]
 internal static class SidecarAmDaemonStub
 {
     internal sealed class AuthSnapshot
@@ -32,7 +33,7 @@ internal static class SidecarAmDaemonStub
         internal string BoardId = "A63E-01E88888888";
         internal string GameId = "SDEZ";
         internal string OptionMountRootPath;
-        internal uint AppVersionRaw = (1u << 16) | (70u << 8) | 0u;
+        internal uint AppVersionRaw = 1u << 16 | 70u << 8 | 0u;
         internal int CreditNow = 24;
         internal int CreditRemain;
         internal int CoinToCredit = 1;
@@ -100,29 +101,29 @@ internal static class SidecarAmDaemonStub
         PatchNoOp(h, typeof(AMDaemon.Core), nameof(AMDaemon.Core.Reboot));
 
         // AMDaemon.Error
-        PatchGetter(h, typeof(AMDaemon.Error), nameof(AMDaemon.Error.IsOccurred), nameof(RetFalse));
-        PatchGetter(h, typeof(AMDaemon.Error), nameof(AMDaemon.Error.Number), nameof(RetInt0));
-        PatchGetter(h, typeof(AMDaemon.Error), nameof(AMDaemon.Error.Message), nameof(RetEmptyString));
-        PatchPrefix(h, typeof(AMDaemon.Error), nameof(AMDaemon.Error.Set), [typeof(int)], nameof(OnErrorSet));
-        PatchPrefix(h, typeof(AMDaemon.Error), nameof(AMDaemon.Error.Set), [typeof(int), typeof(int)], nameof(OnErrorSet));
+        PatchGetter(h, typeof(Error), nameof(Error.IsOccurred), nameof(RetFalse));
+        PatchGetter(h, typeof(Error), nameof(Error.Number), nameof(RetInt0));
+        PatchGetter(h, typeof(Error), nameof(Error.Message), nameof(RetEmptyString));
+        PatchPrefix(h, typeof(Error), nameof(Error.Set), [typeof(int)], nameof(OnErrorSet));
+        PatchPrefix(h, typeof(Error), nameof(Error.Set), [typeof(int), typeof(int)], nameof(OnErrorSet));
 
         // AMDaemon.Sequence
-        PatchPrefix(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.IsPlaying), [typeof(int)], nameof(OnSeqIsPlaying));
-        PatchGetter(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.IsTest), nameof(OnSeqIsTest));
-        PatchPrefix(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.BeginPlay), [typeof(int)], nameof(OnSeqBeginPlay));
-        PatchPrefix(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.EndPlay), [typeof(int)], nameof(OnSeqEndPlay));
-        PatchPrefix(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.BeginTest), Type.EmptyTypes, nameof(OnSeqBeginTest));
-        PatchPrefix(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.EndTest), Type.EmptyTypes, nameof(OnSeqEndTest));
+        PatchPrefix(h, typeof(Sequence), nameof(Sequence.IsPlaying), [typeof(int)], nameof(OnSeqIsPlaying));
+        PatchGetter(h, typeof(Sequence), nameof(Sequence.IsTest), nameof(OnSeqIsTest));
+        PatchPrefix(h, typeof(Sequence), nameof(Sequence.BeginPlay), [typeof(int)], nameof(OnSeqBeginPlay));
+        PatchPrefix(h, typeof(Sequence), nameof(Sequence.EndPlay), [typeof(int)], nameof(OnSeqEndPlay));
+        PatchPrefix(h, typeof(Sequence), nameof(Sequence.BeginTest), Type.EmptyTypes, nameof(OnSeqBeginTest));
+        PatchPrefix(h, typeof(Sequence), nameof(Sequence.EndTest), Type.EmptyTypes, nameof(OnSeqEndTest));
 
         // AMDaemon.Network / LanInstall / NetDelivery / Aime / Accounting / EMoney
         PatchGetter(h, typeof(AMDaemon.Network), nameof(AMDaemon.Network.IsLanAvailable), nameof(RetTrue));
-        PatchGetter(h, typeof(AMDaemon.LanInstall), nameof(AMDaemon.LanInstall.IsServer), nameof(RetFalse));
-        PatchGetter(h, typeof(AMDaemon.LanInstall), nameof(AMDaemon.LanInstall.IsExitNeeded), nameof(RetFalse));
-        PatchGetter(h, typeof(AMDaemon.NetDelivery), nameof(AMDaemon.NetDelivery.IsExitNeeded), nameof(RetFalse));
-        PatchGetter(h, typeof(AMDaemon.Aime), nameof(AMDaemon.Aime.IsDBAlive), nameof(RetTrue));
-        PatchGetter(h, typeof(AMDaemon.Aime), nameof(AMDaemon.Aime.UnitCount), nameof(RetInt0));
-        PatchGetter(h, typeof(AMDaemon.Aime), nameof(AMDaemon.Aime.IsFirmUpdating), nameof(RetFalse));
-        PatchAllOverloadsNoOp(h, typeof(AMDaemon.Aime), nameof(AMDaemon.Aime.SendLog));
+        PatchGetter(h, typeof(LanInstall), nameof(LanInstall.IsServer), nameof(RetFalse));
+        PatchGetter(h, typeof(LanInstall), nameof(LanInstall.IsExitNeeded), nameof(RetFalse));
+        PatchGetter(h, typeof(NetDelivery), nameof(NetDelivery.IsExitNeeded), nameof(RetFalse));
+        PatchGetter(h, typeof(Aime), nameof(Aime.IsDBAlive), nameof(RetTrue));
+        PatchGetter(h, typeof(Aime), nameof(Aime.UnitCount), nameof(RetInt0));
+        PatchGetter(h, typeof(Aime), nameof(Aime.IsFirmUpdating), nameof(RetFalse));
+        PatchAllOverloadsNoOp(h, typeof(Aime), nameof(Aime.SendLog));
 
         PatchGetter(h, typeof(AMDaemon.Allnet.Accounting), nameof(AMDaemon.Allnet.Accounting.IsAvailable), nameof(RetFalse));
         PatchGetter(h, typeof(AMDaemon.Allnet.Accounting), nameof(AMDaemon.Allnet.Accounting.IsReporting), nameof(RetFalse));
@@ -201,9 +202,9 @@ internal static class SidecarAmDaemonStub
         PatchNoOp(h, typeof(Manager.Network), nameof(Manager.Network.initialize));
         PatchNoOp(h, typeof(Manager.Network), nameof(Manager.Network.execute));
         PatchNoOp(h, typeof(Manager.Network), nameof(Manager.Network.terminate));
-        PatchNoOp(h, typeof(Manager.Delivery), nameof(Manager.Delivery.initialize));
-        PatchNoOp(h, typeof(Manager.Delivery), nameof(Manager.Delivery.execute));
-        PatchNoOp(h, typeof(Manager.Delivery), nameof(Manager.Delivery.terminate));
+        PatchNoOp(h, typeof(Delivery), nameof(Delivery.initialize));
+        PatchNoOp(h, typeof(Delivery), nameof(Delivery.execute));
+        PatchNoOp(h, typeof(Delivery), nameof(Delivery.terminate));
         PatchNoOp(h, typeof(OperationManager), nameof(OperationManager.Initialize), [typeof(bool)]);
         PatchNoOp(h, typeof(OperationManager), nameof(OperationManager.Execute));
         PatchNoOp(h, typeof(OperationManager), nameof(OperationManager.Terminate));
@@ -279,7 +280,7 @@ internal static class SidecarAmDaemonStub
         var raw = string.IsNullOrEmpty(full) ? "A63E-01E88888888" : full;
         var compact = raw.Replace("-", string.Empty);
         if (compact.Length > 11) compact = compact.Substring(0, 11);
-        object boxed = FormatterServices.GetUninitializedObject(typeof(SerialId));
+        var boxed = FormatterServices.GetUninitializedObject(typeof(SerialId));
         AccessTools.Field(typeof(SerialId), "<ValueRaw>k__BackingField")?.SetValue(boxed, raw);
         AccessTools.Field(typeof(SerialId), "<ShortValueRaw>k__BackingField")?.SetValue(boxed, compact);
         return (SerialId)boxed;
@@ -296,14 +297,14 @@ internal static class SidecarAmDaemonStub
     private static bool OnAmManagerWaitReady(AmManager __instance)
     {
         var v = AuthState.AppVersionRaw;
-        AmVersionProp?.SetValue(__instance, new VersionNo((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu), null);
+        AmVersionProp?.SetValue(__instance, new VersionNo(v >> 16 & 0xFFu, v >> 8 & 0xFFu, v & 0xFFu), null);
         AmBackupProp?.SetValue(__instance, new Manager.Backup(), null);
         AmCreditProp?.SetValue(__instance, new Manager.Credit(), null);
         AmEmoneyProp?.SetValue(__instance, new Manager.EMoney(), null);
         AmAccProp?.SetValue(__instance, new Manager.Accounting(), null);
         AmAimeProp?.SetValue(__instance, new AimeReaderManager(), null);
         AmNetProp?.SetValue(__instance, new Manager.Network(), null);
-        AmDelProp?.SetValue(__instance, new Manager.Delivery(), null);
+        AmDelProp?.SetValue(__instance, new Delivery(), null);
         AmLanProp?.SetValue(__instance, true, null);
         var panels = new NewTouchPanel[2];
         for (var i = 0; i < 2; i++) panels[i] = new NewTouchPanel();
@@ -330,10 +331,10 @@ internal static class SidecarAmDaemonStub
         JvsSwitchOld?.SetValue(__instance, old);
         var key = JvsSwitchSubKey != null ? (KeyCode)JvsSwitchSubKey.GetValue(__instance) : KeyCode.None;
         var flag = key != KeyCode.None && DebugInput.GetKey(key);
-        if ((old2 && !old) && flag) flag = false;
+        if (old2 && !old && flag) flag = false;
         JvsSwitchOn?.SetValue(__instance, flag);
-        JvsSwitchTrigOn?.SetValue(__instance, flag && (flag ^ old));
-        JvsSwitchTrigOff?.SetValue(__instance, !flag && (flag ^ old));
+        JvsSwitchTrigOn?.SetValue(__instance, flag && flag ^ old);
+        JvsSwitchTrigOff?.SetValue(__instance, !flag && flag ^ old);
         return false;
     }
 
@@ -373,19 +374,19 @@ internal static class SidecarAmDaemonStub
     private static bool GetSysBoardId(ref SerialId __result) { EnsureSerials(); __result = _cachedBoardId; return false; }
     private static bool GetSysAppRoot(ref string __result) { __result = SysPath.GetFullPath(SysPath.Combine(Application.dataPath, "..")); return false; }
 
-    private static bool GetVersionMajor(AMDaemon.Version __instance, ref uint __result) { __result = (__instance.Value >> 16) & 0xFFu; return false; }
-    private static bool GetVersionMinor(AMDaemon.Version __instance, ref uint __result) { __result = (__instance.Value >> 8) & 0xFFu; return false; }
+    private static bool GetVersionMajor(AMDaemon.Version __instance, ref uint __result) { __result = __instance.Value >> 16 & 0xFFu; return false; }
+    private static bool GetVersionMinor(AMDaemon.Version __instance, ref uint __result) { __result = __instance.Value >> 8 & 0xFFu; return false; }
     private static bool GetVersionPatch(AMDaemon.Version __instance, ref uint __result) { __result = __instance.Value & 0xFFu; return false; }
     private static bool VersionToString(AMDaemon.Version __instance, bool __0, ref string __result)
     {
-        uint maj = (__instance.Value >> 16) & 0xFFu, min = (__instance.Value >> 8) & 0xFFu, pat = __instance.Value & 0xFFu;
+        uint maj = __instance.Value >> 16 & 0xFFu, min = __instance.Value >> 8 & 0xFFu, pat = __instance.Value & 0xFFu;
         __result = __0 ? $"{maj}.{min:00}" : $"{maj}.{min:00}.{pat:00}";
         return false;
     }
 
     private static bool GetAppVersion(ref AMDaemon.Version __result)
     {
-        object boxed = FormatterServices.GetUninitializedObject(typeof(AMDaemon.Version));
+        var boxed = FormatterServices.GetUninitializedObject(typeof(AMDaemon.Version));
         AccessTools.Field(typeof(AMDaemon.Version), "<Value>k__BackingField")?.SetValue(boxed, AuthState.AppVersionRaw);
         __result = (AMDaemon.Version)boxed;
         return false;

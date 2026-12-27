@@ -197,8 +197,8 @@ internal static class SidecarWindow
     internal static IntPtr FindOwnUnityWindow()
     {
         if (_cachedHwnd != IntPtr.Zero) return _cachedHwnd;
-        IntPtr found = IntPtr.Zero;
-        IntPtr fallback = IntPtr.Zero;
+        var found = IntPtr.Zero;
+        var fallback = IntPtr.Zero;
         var sb = new StringBuilder(64);
         EnumThreadWindows(GetCurrentThreadId(), (hWnd, _) =>
         {
@@ -225,7 +225,7 @@ internal static class SidecarWindow
         var pt = new Point { X = rc.Left, Y = rc.Top };
         if (!ClientToScreen(hWnd, ref pt)) return false;
         screenRect = new Rect { Left = pt.X, Top = pt.Y, Right = pt.X + rc.Width, Bottom = pt.Y + rc.Height };
-        return screenRect.Width > 0 && screenRect.Height > 0;
+        return screenRect is { Width: > 0, Height: > 0 };
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -279,11 +279,11 @@ internal static class SidecarWindow
     {
         if (hWnd == IntPtr.Zero) return;
         var style = GetWindowLongPtr(hWnd, GwlStyle).ToInt64();
-        style = (style & ~(WsCaption | WsThickFrame)) | WsPopup;
+        style = style & ~(WsCaption | WsThickFrame) | WsPopup;
         SetWindowLongPtr(hWnd, GwlStyle, new IntPtr(style));
 
         var exStyle = GetWindowLongPtr(hWnd, GwlExStyle).ToInt64();
-        exStyle = (exStyle & ~WsExAppWindow) | WsExToolWindow | WsExNoActivate;
+        exStyle = exStyle & ~WsExAppWindow | WsExToolWindow | WsExNoActivate;
         SetWindowLongPtr(hWnd, GwlExStyle, new IntPtr(exStyle));
         SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0, SwpFrameChanged | SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate);
     }

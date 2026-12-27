@@ -8,14 +8,11 @@ using IO;
 using MAI2.Util;
 using Manager;
 using Monitor;
-using Monitor.Game;
-using Net;
 using Process;
 using Process.AdvertiseCommercial;
 using SinmaiDualSide.Core;
 using SinmaiDualSide.Diagnostics;
 using UnityEngine;
-using Object = UnityEngine.Object;
 using Area = Manager.InputManager.TouchPanelArea;
 using Type = System.Type;
 
@@ -24,6 +21,7 @@ namespace SinmaiDualSide.Sidecar;
 // Manages the active 2P credit inside the Sidecar process: receives PartBegin from Host, runs 2P independently,
 // streams heartbeats, handles Rejoin back to Host, and keeps audio/input/window strictly scoped to Side B (seat 1).
 [SuppressMessage("ReSharper", "InconsistentNaming")]
+[SuppressMessage("ReSharper", "RedundantAssignment")]
 internal static class SidecarSession
 {
     private const int SpeakerLeft = 4, HeadphoneLeft = 2;
@@ -37,7 +35,6 @@ internal static class SidecarSession
     private static SidecarIpcLink _link;
     private static ProcessDataContainer _box;
     private static bool _isReady;
-    private static bool _active;
     private static bool _waitingFirstFrame;
     private static bool _windowVisible;
     private static int _hostX, _hostY, _hostW, _hostH;
@@ -53,7 +50,7 @@ internal static class SidecarSession
     internal static SideSnapshot.HeartbeatPayload PeerState { get; private set; }
     internal static DualSidePeerState PublicPeerState { get; private set; }
     internal static bool IsReady => _isReady && (_link?.IsConnected ?? false);
-    internal static bool IsSessionActive => _active;
+    internal static bool IsSessionActive { get; private set; }
 
     internal static void Install(HarmonyLib.Harmony h)
     {
@@ -139,7 +136,7 @@ internal static class SidecarSession
         if (_link == null) return;
         while (_link.TryReceive(out var pkt)) HandlePacket(pkt);
 
-        if (!_active)
+        if (!IsSessionActive)
         {
             SidecarWindow.UpdateSchedulingPriority(false, PeerState?.InSong ?? false);
             return;
@@ -177,13 +174,13 @@ internal static class SidecarSession
 
     internal static void RequestRejoin()
     {
-        if (!_active || _link == null) return;
+        if (!IsSessionActive || _link == null) return;
         _link.Send(IpcMsgType.RejoinRequest);
     }
 
     internal static bool SendModMessage(byte[] frame)
     {
-        if (_link == null || !_link.IsConnected) return false;
+        if (_link is not { IsConnected: true }) return false;
         _link.Send(IpcMsgType.ModMessage, frame);
         return true;
     }
@@ -282,7 +279,7 @@ internal static class SidecarSession
         SplitGuards.HideBootOverlays(_box.RightMonitor);
         pm.AddProcess(new MusicSelectProcess(_box), 20);
 
-        _active = true;
+        IsSessionActive = true;
         _waitingFirstFrame = true;
         _wantTrackSkip = false;
         _nextHeartbeatAt = 0f;
@@ -292,7 +289,7 @@ internal static class SidecarSession
 
     private static void CompleteRejoinToHost()
     {
-        if (!_active) return;
+        if (!IsSessionActive) return;
         var sw = Stopwatch.StartNew();
         var bytes = SideSnapshot.CaptureSeat(1, _hostX, _hostY, _hostW, _hostH);
         _link?.Send(IpcMsgType.RejoinPayload, bytes);
@@ -302,8 +299,8 @@ internal static class SidecarSession
 
     private static void EndSessionToStandby(bool notifyEnded, DualSideSplitExitReason reason)
     {
-        var wasActive = _active;
-        _active = false;
+        var wasActive = IsSessionActive;
+        IsSessionActive = false;
         _waitingFirstFrame = false;
         _wantTrackSkip = false;
         PeerState = null;
@@ -368,8 +365,11 @@ internal static class SidecarSession
 
     private static bool OnSoundManagerPlay(ref int target)
     {
-        if (target == 0) return false;
-        if (target == 2) target = 1;
+        switch (target)
+        {
+            case 0: return false;
+            case 2: target = 1; break;
+        }
         return true;
     }
 
@@ -398,7 +398,7 @@ internal static class SidecarSession
             MaxParticleSizeProp.SetValue(r, 1f, null);
     }
 
-    private static bool OnlySeat1Led(Mecha.Bd15070_4IF.InitParam ____initParam) => _active && ____initParam.index == 1;
+    private static bool OnlySeat1Led(Mecha.Bd15070_4IF.InitParam ____initParam) => IsSessionActive && ____initParam.index == 1;
     private static bool SkipWebCam() => false;
     private static bool ZeroCameraError(ref int __result) { __result = 0; return false; }
 
@@ -501,15 +501,18 @@ internal static class SidecarSession
         HeldButtons.Clear();
         TriggerButtons.Clear();
         _touchMask = 0;
-        if (inp.Kind == 1)
+        switch (inp.Kind)
         {
-            var btn = (JvsButtonID)inp.Code;
-            HeldButtons.Add(btn);
-            TriggerButtons.Add(btn);
-        }
-        else if (inp.Kind == 2)
-        {
-            _touchMask = 1UL << inp.Code;
+            case 1:
+            {
+                var btn = (JvsButtonID)inp.Code;
+                HeldButtons.Add(btn);
+                TriggerButtons.Add(btn);
+                break;
+            }
+            case 2:
+                _touchMask = 1UL << inp.Code;
+                break;
         }
         _inputTriggerFrame = Time.frameCount + 1;
         _inputReleaseFrame = _inputTriggerFrame + Math.Max(1, inp.Frames);
@@ -550,14 +553,14 @@ internal static class SidecarSession
     private static void OnTouchDown(int __0, Area __1, ref bool __result)
     {
         if (__result || __0 != 1 || Time.frameCount != _inputTriggerFrame) return;
-        if ((_touchMask & (1UL << (int)__1)) != 0) __result = true;
+        if ((_touchMask & 1UL << (int)__1) != 0) __result = true;
     }
 
     private static void AfterGameUpdate()
     {
         if (!_wantTrackSkip) return;
         var score = Singleton<GamePlayManager>.Instance.GetGameScore(1);
-        if (score != null && !score.IsTrackSkip)
+        if (score is { IsTrackSkip: false })
         {
             score.IsTrackSkip = true;
             _wantTrackSkip = false;

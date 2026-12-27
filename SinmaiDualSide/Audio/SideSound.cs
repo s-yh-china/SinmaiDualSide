@@ -3,9 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using HarmonyLib;
 using MAI2.Util;
 using Manager;
-using SinmaiDualSide.Sidecar;
 using Player = Manager.SoundManager.PlayerID;
-using Acb = Manager.SoundManager.AcbID;
 using Type = System.Type;
 
 namespace SinmaiDualSide.Audio;
@@ -68,14 +66,12 @@ internal static class SideSound
         }
     }
 
-    private static bool OwnCue(ref Acb acbID, ref Player playerID, ref int target)
+    private static bool OwnCue(ref Player playerID, ref int target)
     {
         if (!_mutedRight || playerID == Player.SystemStart) return true;
         if (target == 2) target = 0;
         if (target == 1) return false;
-        var v = (int)playerID;
-        if (v >= (int)Player.Sound_Sepalate_Right) return false;
-        return true;
+        return (int)playerID < (int)Player.Sound_Sepalate_Right;
     }
 
     private static bool OwnTarget(ref int target)

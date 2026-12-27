@@ -8,7 +8,7 @@ using SinmaiDualSide.Sidecar;
 [assembly: MelonGame("sega-interactive", "Sinmai")]
 [assembly: MelonPriority(-1000)]
 [assembly: HarmonyDontPatchAll]
-[assembly: DualSideSupport(SidecarSupportMode.HostAndSidecar)]
+[assembly: DualSideSupport]
 [assembly: InternalsVisibleTo("SinmaiDualSide.Bench")]
 
 namespace SinmaiDualSide;

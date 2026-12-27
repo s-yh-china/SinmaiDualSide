@@ -81,7 +81,7 @@ internal static class SplitGuards
     {
         if (!DualProcessHost.IsSplit) return;
         var peer = DualProcessHost.PeerState;
-        if (peer != null && !peer.AtTitle)
+        if (peer is { AtTitle: false })
             appealId = DB.OptionAppealID.OFF;
     }
 

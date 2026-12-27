@@ -106,10 +106,14 @@ internal sealed class SidecarIpcLink : IDisposable
 
                 using (cli)
                 using (var stream = cli.GetStream())
+                using (var writerCts = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
-                    var writerCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    var writer = new Thread(() => WriteLoop(stream, writerCts.Token)) { IsBackground = true, Name = "DualSide.IpcWrite" };
-                    writer.Start();
+                    var writer = new Thread(state =>
+                    {
+                        var (s, ct) = ((NetworkStream, CancellationToken))state;
+                        WriteLoop(s, ct);
+                    }) { IsBackground = true, Name = "DualSide.IpcWrite" };
+                    writer.Start((stream, writerCts.Token));
                     try { ReadLoop(stream, token); }
                     finally
                     {
@@ -149,7 +153,7 @@ internal sealed class SidecarIpcLink : IDisposable
             if (!ReadExact(stream, header, 5)) break;
             var type = (IpcMsgType)header[0];
             var len = BitConverter.ToInt32(header, 1);
-            if (len < 0 || len > 64 * 1024 * 1024) throw new InvalidDataException($"Invalid IPC frame length {len}");
+            if (len is < 0 or > 64 * 1024 * 1024) throw new InvalidDataException($"Invalid IPC frame length {len}");
             var payload = len == 0 ? [] : new byte[len];
             if (len > 0 && !ReadExact(stream, payload, len)) break;
             _inbox.Enqueue(new IpcPacket(type, payload));

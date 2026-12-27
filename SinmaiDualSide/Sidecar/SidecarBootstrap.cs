@@ -72,7 +72,7 @@ internal static class SidecarBootstrap
             Container = box;
             AssetManager.SetInstance(box.assetManager);
 
-            pm.AddProcess(new SidecarBootProcess(box), 50);
+            pm.AddProcess(new SidecarBootProcess(box));
             IsInitField.SetValue(__instance, true);
             SidecarRole.Log($"LateInitialize hijacked -> SidecarBootProcess (left={left?.position} right={right?.position})");
             return false;

@@ -67,7 +67,7 @@ internal static class SideChoice
 
         var peer = DualProcessHost.PeerState;
         var titleA = AtTitle(boxA, out var busyA);
-        if (titleA || (peer != null && peer.AtTitle)) _sameCredit = false;
+        if (titleA || peer is { AtTitle: true }) _sameCredit = false;
         if (titleA && (peer == null || peer.AtTitle) && !busyA && !(peer?.BusyTitle ?? false))
         {
             DualProcessHost.AbortToSingle();
@@ -76,7 +76,7 @@ internal static class SideChoice
 
         var select = Select(boxA);
         var here = _sameCredit && select != null && Choosing(select, 0);
-        var peerChoosing = peer != null && peer.ChoosingMusic;
+        var peerChoosing = peer is { ChoosingMusic: true };
         var hostTracks = LocalTracks();
         var peerTracks = peer != null ? $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}" : string.Empty;
         var both = here && peerChoosing;
@@ -115,7 +115,7 @@ internal static class SideChoice
     {
         var select = Select(boxB);
         var here = select != null && Choosing(select, 1);
-        var peerChoosing = peer != null && peer.ChoosingMusic;
+        var peerChoosing = peer is { ChoosingMusic: true };
         var myTracks = LocalTracks();
         var peerTracks = peer != null ? $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}" : string.Empty;
         var both = here && peerChoosing;

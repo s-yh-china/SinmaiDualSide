@@ -38,7 +38,7 @@ public enum DualSideSplitExitReason
     Aborted = 2
 }
 
-[AttributeUsage(AttributeTargets.Assembly, AllowMultiple = false)]
+[AttributeUsage(AttributeTargets.Assembly)]
 public sealed class DualSideSupportAttribute : Attribute
 {
     public SidecarSupportMode Mode { get; }
@@ -103,11 +103,8 @@ public static class DualSideApi
 
     public static bool OwnsAnySeat => !SidecarRole.IsSidecar || SidecarSession.IsSessionActive;
 
-    public static DualSidePhase GetLocalPhase(int playerIndex)
-    {
-        if (!OwnsSeat(playerIndex)) return DualSidePhase.Unknown;
-        return SidePhaseTracker.PhaseOf(SidecarRole.IsSidecar ? 1 : 0);
-    }
+    public static DualSidePhase GetLocalPhase(int playerIndex) =>
+        OwnsSeat(playerIndex) ? SidePhaseTracker.PhaseOf(SidecarRole.IsSidecar ? 1 : 0) : DualSidePhase.Unknown;
 
     public static DualSidePeerState PeerState => SidecarRole.IsSidecar ? SidecarSession.PublicPeerState : DualProcessHost.PublicPeerState;
     public static DualSidePhase PeerPhase => PeerState?.Phase ?? DualSidePhase.Unknown;

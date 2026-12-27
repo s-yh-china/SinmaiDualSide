@@ -6,11 +6,9 @@ using HarmonyLib;
 using MAI2.Util;
 using Manager;
 using Manager.Operation;
-using Manager.UserDatas;
 using Net;
 using Net.VO.Mai2;
 using Util;
-using Type = System.Type;
 
 namespace SinmaiDualSide.Sidecar;
 
@@ -24,7 +22,7 @@ internal static class SideSnapshot
         "_gameMasterAddFrame", "_gameMasterPreRealTime", "_gameMasterTimeD", "_gameMasterPreTimeD"
     ];
 
-    private static readonly string[] MapMasterFields =
+    private static readonly string[] MapMasterFieldNames =
     [
         "RefUserMapList", "RefExistMapIDList", "IsCallAwake", "IsNeedAwake", "RefConvertUserMapList",
         "IsConvertMapDistance", "TicketID", "<IsCreateMapData>k__BackingField"
@@ -116,11 +114,11 @@ internal static class SideSnapshot
     {
         var op = Singleton<OperationManager>.Instance;
         var am = SingletonStateMachine<AmManager, AmManager.EState>.Instance;
-        uint verRaw = am != null ? ((uint)am.VersionNo.majorNo << 16) | ((uint)am.VersionNo.minorNo << 8) | (uint)am.VersionNo.releaseNo : (1u << 16) | (70u << 8);
+        var verRaw = am != null ? (uint)am.VersionNo.majorNo << 16 | (uint)am.VersionNo.minorNo << 8 | am.VersionNo.releaseNo : 1u << 16 | 70u << 8;
 
         var payload = new BootSyncPayload
         {
-            AuthIsGood = op != null && op.IsAuthGood,
+            AuthIsGood = op is { IsAuthGood: true },
             ServerUri = SafeRead(() => Auth.GameServerUri, string.Empty),
             ServerHost = SafeRead(() => Auth.GameServerHost, string.Empty),
             LocationId = SafeRead(() => Auth.LocationId, 1u),
@@ -134,9 +132,9 @@ internal static class SideSnapshot
             OptionMountRootPath = SafeRead(() => AppImage.OptionMountRootPath, string.Empty),
             AppVersionRaw = verRaw,
             NetClientId = NetConfig.ClientId ?? string.Empty,
-            IsOnline = op != null && op.IsAliveServer,
-            WasDownloadSuccessOnce = op != null && op.WasDownloadSuccessOnce,
-            IsAliveAime = op != null && op.IsAliveAime,
+            IsOnline = op is { IsAliveServer: true },
+            WasDownloadSuccessOnce = op is { WasDownloadSuccessOnce: true },
+            IsAliveAime = op is { IsAliveAime: true },
             CreditNow = SafeRead(() => am?.Credit?.NowCredit ?? 0, 0),
             CreditRemain = SafeRead(() => am?.Credit?.Remain ?? 0, 0),
             CoinToCredit = SafeRead(() => am?.Credit?.CoinToCredit ?? 1, 1),
@@ -214,16 +212,13 @@ internal static class SideSnapshot
         if (ScoreListsField?.GetValue(Singleton<GamePlayManager>.Instance) is IList scoreLogs)
         {
             foreach (var entry in scoreLogs)
-            {
-                var arr = AccessTools.Field(entry.GetType(), "_score")?.GetValue(entry) as GameScoreList[];
-                trackScores.Add(arr != null && seat < arr.Length ? arr[seat] : null);
-            }
+                trackScores.Add(AccessTools.Field(entry.GetType(), "_score")?.GetValue(entry) is GameScoreList[] arr && seat < arr.Length ? arr[seat] : null);
         }
 
         var modStates = DualSideApi.CaptureModStates(seat);
         string[] modKeys = null;
         byte[][] modVals = null;
-        if (modStates != null && modStates.Count > 0)
+        if (modStates is { Count: > 0 })
         {
             modKeys = new string[modStates.Count];
             modVals = new byte[modStates.Count][];
@@ -250,7 +245,7 @@ internal static class SideSnapshot
             TicketFields = CaptureManagerSeat(Singleton<TicketManager>.Instance, seat),
             CourseFields = CaptureManagerSeat(Singleton<CourseManager>.Instance, seat),
             MagicalPassFields = CaptureManagerSeat(Singleton<MagicalPassManager>.Instance, seat),
-            MapMasterFields = CaptureSelectedFields(Singleton<MapMaster>.Instance, MapMasterFields, seat),
+            MapMasterFields = CaptureSelectedFields(Singleton<MapMaster>.Instance, MapMasterFieldNames, seat),
             ModStateKeys = modKeys,
             ModStateValues = modVals,
             HostX = hostX, HostY = hostY, HostW = hostW, HostH = hostH
@@ -305,7 +300,7 @@ internal static class SideSnapshot
             var key = f.Name[0] == '<' ? f.Name.Substring(1, f.Name.IndexOf('>') - 1) : f.Name;
             if (MachineGameManagerFields.Contains(key)) continue;
             var val = f.GetValue(null);
-            if (val is Array arr && arr.Rank == 1 && arr.Length >= 2)
+            if (val is Array { Rank: 1, Length: >= 2 } arr)
                 dict[f.Name] = arr.GetValue(seat);
             else
                 dict[f.Name] = val;
@@ -320,7 +315,7 @@ internal static class SideSnapshot
         {
             if (f.IsLiteral || f.IsInitOnly || !dict.TryGetValue(f.Name, out var incoming)) continue;
             var cur = f.GetValue(null);
-            if (cur is Array arr && arr.Rank == 1 && arr.Length >= 2)
+            if (cur is Array { Rank: 1, Length: >= 2 } arr)
             {
                 var elem = arr.GetType().GetElementType();
                 if (incoming == null || elem.IsInstanceOfType(incoming))
@@ -363,7 +358,7 @@ internal static class SideSnapshot
             {
                 if (f.IsStatic || ObjectGraphCodec.IsSkippedType(f.FieldType)) continue;
                 var val = f.GetValue(mgr);
-                if (val is Array arr && arr.Rank == 1 && arr.Length >= 2)
+                if (val is Array { Rank: 1, Length: >= 2 } arr)
                     dict[f.Name] = arr.GetValue(seat);
                 else
                     dict[f.Name] = val;
@@ -381,7 +376,7 @@ internal static class SideSnapshot
             {
                 if (f.IsStatic || !dict.TryGetValue(f.Name, out var incoming)) continue;
                 var cur = f.GetValue(mgr);
-                if (cur is Array arr && arr.Rank == 1 && arr.Length >= 2)
+                if (cur is Array { Rank: 1, Length: >= 2 } arr)
                 {
                     var elem = arr.GetType().GetElementType();
                     if (incoming == null || elem.IsInstanceOfType(incoming))
@@ -404,7 +399,7 @@ internal static class SideSnapshot
             var f = AccessTools.Field(obj.GetType(), n);
             if (f == null) continue;
             var val = f.GetValue(obj);
-            if (val is Array arr && arr.Rank == 1 && arr.Length >= 2) dict[n] = arr.GetValue(seat);
+            if (val is Array { Rank: 1, Length: >= 2 } arr) dict[n] = arr.GetValue(seat);
             else dict[n] = val;
         }
         return dict;
@@ -418,7 +413,7 @@ internal static class SideSnapshot
             var f = AccessTools.Field(obj.GetType(), kv.Key);
             if (f == null) continue;
             var cur = f.GetValue(obj);
-            if (cur is Array arr && arr.Rank == 1 && arr.Length >= 2)
+            if (cur is Array { Rank: 1, Length: >= 2 } arr)
             {
                 var elem = arr.GetType().GetElementType();
                 if (kv.Value == null || elem.IsInstanceOfType(kv.Value))

@@ -42,7 +42,7 @@ internal static class GameDiagnostics
 
     internal static void ReportPhase(DualSidePhase phase)
     {
-        if ((!DualSideRuntime.Enabled && !SidecarRole.IsSidecar) || phase != DualSidePhase.Game && phase != DualSidePhase.Result) return;
+        if (!DualSideRuntime.Enabled && !SidecarRole.IsSidecar || phase != DualSidePhase.Game && phase != DualSidePhase.Result) return;
         for (var player = 0; player < 2; player++)
         {
             if (SidecarRole.IsSidecar ? player != 1 : DualProcessHost.IsSplit ? player != 0 : !Singleton<UserDataManager>.Instance.GetUserData(player).IsEntry) continue;

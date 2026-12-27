@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Reflection;
 using System.Runtime.Serialization;
 using System.Text;
@@ -38,7 +37,7 @@ internal static class ObjectGraphCodec
     private sealed class ReferenceComparer : IEqualityComparer<object>
     {
         internal static readonly ReferenceComparer Instance = new();
-        public new bool Equals(object x, object y) => ReferenceEquals(x, y);
+        bool IEqualityComparer<object>.Equals(object x, object y) => ReferenceEquals(x, y);
         public int GetHashCode(object obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
     }
 
@@ -69,13 +68,11 @@ internal static class ObjectGraphCodec
         if (typeof(Delegate).IsAssignableFrom(t)) return true;
         if (t.IsPointer || t == typeof(IntPtr) || t == typeof(UIntPtr)) return true;
         var ns = t.Namespace ?? string.Empty;
-        if (ns.StartsWith("System.Threading", StringComparison.Ordinal)
-            || ns.StartsWith("System.Diagnostics", StringComparison.Ordinal)
-            || ns.StartsWith("System.Net", StringComparison.Ordinal)
-            || ns.StartsWith("System.IO", StringComparison.Ordinal)
-            || ns.StartsWith("AMDaemon", StringComparison.Ordinal))
-            return true;
-        return false;
+        return ns.StartsWith("System.Threading", StringComparison.Ordinal)
+               || ns.StartsWith("System.Diagnostics", StringComparison.Ordinal)
+               || ns.StartsWith("System.Net", StringComparison.Ordinal)
+               || ns.StartsWith("System.IO", StringComparison.Ordinal)
+               || ns.StartsWith("AMDaemon", StringComparison.Ordinal);
     }
 
     private static FieldInfo[] GetSerializableFields(Type type)
@@ -286,8 +283,8 @@ internal static class ObjectGraphCodec
             {
                 var t = ReadType(r, types);
                 var count = r.ReadInt32();
-                object inst = t != null ? FormatterServices.GetUninitializedObject(t) : null;
-                if (t != null && !t.IsValueType) refs.Add(inst);
+                var inst = t != null ? FormatterServices.GetUninitializedObject(t) : null;
+                if (t is { IsValueType: false }) refs.Add(inst);
                 var fieldMap = t != null ? BuildFieldMap(t) : null;
                 for (var i = 0; i < count; i++)
                 {

@@ -17,7 +17,7 @@ internal static class SideInput
     {
         private readonly Array _table;
         private readonly int _row, _frames;
-        private readonly byte[] _kept, _idle;
+        private readonly byte[] _idle;
 
         internal Rows(Array table, long idle = 0)
         {
@@ -25,7 +25,6 @@ internal static class SideInput
             _frames = table.Rank == 3 ? table.GetLength(0) : 1;
             if (table.GetLength(table.Rank == 3 ? 1 : 0) != 2) throw new NotSupportedException("input table without two players");
             _row = Buffer.ByteLength(table) / _frames / 2;
-            _kept = new byte[_row * _frames];
             _idle = new byte[_row * _frames];
             if (idle != 0)
                 for (var at = 0; at < _idle.Length; at += 8) Buffer.BlockCopy(BitConverter.GetBytes(idle), 0, _idle, at, 8);
@@ -109,7 +108,7 @@ internal static class SideInput
     {
         if (!_maskSeat1 || _rows == null) return;
         foreach (var rows in _rows) rows.ClearPlayer(1);
-        for (var i = 0; i < _lists.Length; i++) _lists[i][1]?.Clear();
+        foreach (var list in _lists) list[1]?.Clear();
     }
 
     private static bool Foreign(int player) => _maskSeat1 && DualProcessHost.IsSplit && player == 1;

@@ -21,27 +21,23 @@ internal static class DualProcessHost
 {
     private static readonly AccessTools.FieldRef<ProcessManager, LinkedList<ProcessManager.ProcessControle>> ProcessList =
         AccessTools.FieldRefAccess<ProcessManager, LinkedList<ProcessManager.ProcessControle>>("_processList");
-    private static readonly System.Reflection.FieldInfo MainSeqField = AccessTools.Field(typeof(MusicSelectProcess), "_mainSequence");
-    private static readonly System.Reflection.FieldInfo SubSeqField = AccessTools.Field(typeof(MusicSelectProcess), "_currentPlayerSubSequence");
+    private static readonly FieldInfo MainSeqField = AccessTools.Field(typeof(MusicSelectProcess), "_mainSequence");
+    private static readonly FieldInfo SubSeqField = AccessTools.Field(typeof(MusicSelectProcess), "_currentPlayerSubSequence");
 
     private static SidecarIpcLink _link;
     private static System.Diagnostics.Process _sidecarProc;
     private static bool _sidecarExitLogged;
     private static ProcessDataContainer _boxA;
-    private static Transform _right, _hiddenA, _cover;
-    private static FadeProcess _partFade;
-    private static bool _sidecarReady;
+    private static Transform _right, _hiddenA;
     private static bool _bootSynced;
-    private static bool _splitActive;
-    private static bool _partPending;
     private static bool _rejoinPending;
     private static float _nextHeartbeatAt;
     private static float _nextRectSyncAt;
     private static SidecarWindow.Rect _lastRect;
 
-    internal static bool IsSplit => _splitActive;
-    internal static bool IsPartPending => _partPending;
-    internal static bool IsSidecarReady => _sidecarReady;
+    internal static bool IsSplit { get; private set; }
+    internal static bool IsPartPending { get; private set; }
+    internal static bool IsSidecarReady { get; private set; }
     internal static SideSnapshot.HeartbeatPayload PeerState { get; private set; }
     internal static DualSidePeerState PublicPeerState { get; private set; }
 
@@ -81,7 +77,7 @@ internal static class DualProcessHost
                 try { _sidecarProc = System.Diagnostics.Process.GetProcessById(pid); }
                 catch { _sidecarProc = null; }
                 if (!SidecarRole.StartVisible)
-                    SidecarWindow.HideProcessWindowEarly(pid, () => _splitActive || _sidecarProc == null || _sidecarProc.HasExited);
+                    SidecarWindow.HideProcessWindowEarly(pid, () => IsSplit || _sidecarProc == null || _sidecarProc.HasExited);
             }
             MelonLogger.Msg($"[DualSide] Spawned Sidecar PID={pid} ({sideW}x{sideH}, port={SidecarRole.Port})");
         }
@@ -93,7 +89,7 @@ internal static class DualProcessHost
 
     internal static void Part(FadeProcess fade, Transform curtain)
     {
-        if (_link == null || !_sidecarReady)
+        if (_link == null || !IsSidecarReady)
         {
             MelonLogger.Warning("[DualSide] Sidecar not ready yet; cannot split");
             return;
@@ -107,10 +103,8 @@ internal static class DualProcessHost
         for (var i = _right.childCount - 1; i >= 0; i--)
             if (_right.GetChild(i) != curtain) _right.GetChild(i).SetParent(_hiddenA, false);
         _boxA.RightMonitor = _hiddenA;
-        _cover = curtain;
-        _partFade = fade;
-        _partPending = true;
-        _splitActive = true;
+        IsPartPending = true;
+        IsSplit = true;
         SplitGuards.BeginPartFade(fade);
 
         SideSound.Split(true);
@@ -129,7 +123,7 @@ internal static class DualProcessHost
 
     internal static void AbortToSingle()
     {
-        if (!_splitActive) return;
+        if (!IsSplit) return;
         _link?.Send(IpcMsgType.RejoinRequest);
         RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.Aborted);
     }
@@ -138,7 +132,7 @@ internal static class DualProcessHost
 
     internal static void RequestRejoin(Action onApplied = null)
     {
-        if (!_splitActive || _rejoinPending || _link == null) return;
+        if (!IsSplit || _rejoinPending || _link == null) return;
         _rejoinPending = true;
         _onRejoinApplied = onApplied;
         _link.Send(IpcMsgType.RejoinRequest);
@@ -147,14 +141,14 @@ internal static class DualProcessHost
 
     internal static void SendRemoteInput(int kind, int code, int frames = 3)
     {
-        if (_link == null || !_splitActive) return;
+        if (_link == null || !IsSplit) return;
         var payload = new SideSnapshot.RemoteInputPayload { Kind = kind, Code = code, Frames = frames };
         _link.Send(IpcMsgType.RemoteInput, ObjectGraphCodec.Serialize(payload));
     }
 
     internal static bool SendModMessage(byte[] frame)
     {
-        if (_link == null || !_link.IsConnected) return false;
+        if (_link is not { IsConnected: true }) return false;
         _link.Send(IpcMsgType.ModMessage, frame);
         return true;
     }
@@ -168,12 +162,12 @@ internal static class DualProcessHost
         if (_sidecarProc != null && !_sidecarExitLogged && _sidecarProc.HasExited)
         {
             _sidecarExitLogged = true;
-            _sidecarReady = false;
+            IsSidecarReady = false;
             MelonLogger.Error($"[DualSide] Sidecar process exited unexpectedly (exitCode={_sidecarProc.ExitCode})");
-            if (_splitActive) RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.Aborted);
+            if (IsSplit) RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.Aborted);
         }
 
-        if (_sidecarReady && !_bootSynced)
+        if (IsSidecarReady && !_bootSynced)
         {
             _bootSynced = true;
             SidecarWindow.TryGetRightMonitorScreenRect(out _lastRect);
@@ -185,7 +179,7 @@ internal static class DualProcessHost
         SidecarWindow.UpdateSchedulingPriority(SidePhaseTracker.PhaseOf(0) == DualSidePhase.Game && UnityEngine.Scripting.GarbageCollector.GCMode == UnityEngine.Scripting.GarbageCollector.Mode.Disabled,
             PeerState?.InSong ?? false);
         var now = Time.unscaledTime;
-        if (_splitActive && now >= _nextRectSyncAt)
+        if (IsSplit && now >= _nextRectSyncAt)
         {
             _nextRectSyncAt = now + 0.5f;
             if (SidecarWindow.TryGetRightMonitorScreenRect(out var rc)
@@ -201,7 +195,7 @@ internal static class DualProcessHost
             }
         }
 
-        if (_splitActive && now >= _nextHeartbeatAt)
+        if (IsSplit && now >= _nextHeartbeatAt)
         {
             _nextHeartbeatAt = now + 0.1f;
             SendHostHeartbeat();
@@ -219,7 +213,7 @@ internal static class DualProcessHost
         }
         try
         {
-            if (_sidecarProc != null && !_sidecarProc.HasExited)
+            if (_sidecarProc is { HasExited: false })
             {
                 if (!_sidecarProc.WaitForExit(1500))
                     _sidecarProc.Kill();
@@ -227,8 +221,8 @@ internal static class DualProcessHost
         }
         catch { /* ignore */ }
         _sidecarProc = null;
-        _splitActive = false;
-        _sidecarReady = false;
+        IsSplit = false;
+        IsSidecarReady = false;
         SidecarInputBridge.Dispose();
     }
 
@@ -239,16 +233,15 @@ internal static class DualProcessHost
             switch (pkt.Type)
             {
                 case IpcMsgType.Hello:
-                    var wasReady = _sidecarReady;
-                    _sidecarReady = true;
+                    var wasReady = IsSidecarReady;
+                    IsSidecarReady = true;
                     var pid = pkt.Payload.Length >= 4 ? BitConverter.ToInt32(pkt.Payload, 0) : -1;
                     MelonLogger.Msg($"[DualSide] Sidecar connected & READY (pid={pid})");
                     if (!wasReady) DualSideApi.RaiseSidecarReady();
                     break;
 
                 case IpcMsgType.PartReady:
-                    _partPending = false;
-                    _partFade = null;
+                    IsPartPending = false;
                     SplitGuards.ClearPartFade();
                     MelonLogger.Msg("[DualSide] Sidecar PartReady confirmed (dual-process split active)");
                     break;
@@ -296,9 +289,9 @@ internal static class DualProcessHost
 
     private static void RestoreHostRightMonitor(bool withCredit, DualSideSplitExitReason reason)
     {
-        var wasSplit = _splitActive;
-        _splitActive = false;
-        _partPending = false;
+        var wasSplit = IsSplit;
+        IsSplit = false;
+        IsPartPending = false;
         _rejoinPending = false;
         PeerState = null;
         PublicPeerState = null;
@@ -318,8 +311,6 @@ internal static class DualProcessHost
             }
         }
         _hiddenA = null;
-        _cover = null;
-        _partFade = null;
         if (!withCredit) EmptySeat(1);
         if (wasSplit) DualSideApi.RaiseSplitExited(reason);
     }
@@ -352,7 +343,7 @@ internal static class DualProcessHost
             InSong = SidePhaseTracker.PhaseOf(0) == DualSidePhase.Game && UnityEngine.Scripting.GarbageCollector.GCMode == UnityEngine.Scripting.GarbageCollector.Mode.Disabled,
             ChoosingMusic = choosing,
             IsEntry = Singleton<UserDataManager>.Instance.GetUserData(0)?.IsEntry ?? false,
-            IsOnline = op != null && op.IsAliveServer,
+            IsOnline = op is { IsAliveServer: true },
             CreditNow = am?.Credit?.NowCredit ?? 0,
             CreditRemain = am?.Credit?.Remain ?? 0,
             CoinToCredit = am?.Credit?.CoinToCredit ?? 1,
@@ -392,15 +383,15 @@ internal static class DualProcessHost
         {
             if (ma?.Assembly == null || string.IsNullOrEmpty(ma.Location) || ma.Assembly == selfAsm) continue;
             var fullLoc = Path.GetFullPath(ma.Location);
-            var support = ma.Assembly.GetCustomAttribute<DualSideSupportAttribute>();
-            if (support is { Mode: SidecarSupportMode.HostOnly })
+            switch (ma.Assembly.GetCustomAttribute<DualSideSupportAttribute>()?.Mode)
             {
-                excluded.Add(fullLoc);
-                MelonLogger.Msg($"[DualSide] Sidecar skipping HostOnly mod: {Path.GetFileName(fullLoc)}");
-            }
-            else if (support is { Mode: SidecarSupportMode.HostAndSidecar })
-            {
-                MelonLogger.Msg($"[DualSide] Sidecar-aware mod detected: {Path.GetFileName(fullLoc)} (HostAndSidecar)");
+                case SidecarSupportMode.HostOnly:
+                    excluded.Add(fullLoc);
+                    MelonLogger.Msg($"[DualSide] Sidecar skipping HostOnly mod: {Path.GetFileName(fullLoc)}");
+                    break;
+                case SidecarSupportMode.HostAndSidecar:
+                    MelonLogger.Msg($"[DualSide] Sidecar-aware mod detected: {Path.GetFileName(fullLoc)} (HostAndSidecar)");
+                    break;
             }
         }
 
