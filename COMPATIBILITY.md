@@ -61,7 +61,16 @@
 
 ---
 
-## 三、可自改源码 Mod 的适配要点（如 `MaiMaiCoreMod-V`）
+## 三、原生 IO4 / Segatools 输入兜底说明
+
+`SinmaiDualSide` 内置了 64 字节共享内存输入桥（`SidecarInputBridge`）：拆开后 Host 会自动把经由 `amdaemon` / Segatools 采集到的 2P 原生 IO4 按钮与触摸位图实时转发给 Sidecar，并与 Sidecar 侧独立直连 HID 输入按位或合并（零冲突）。
+
+> [!NOTE]
+> 该转发仅用于桌面 sgt 键盘调试或无独立 2P HID 时的兜底兼容。由于原生 `AMDaemon.Core.Execute()` 运行在 Host 主线程，1P 切歌/GC 卡顿时转发给 2P 的原生 IO4 输入会受 Host 帧率波动影响；**真机追求 0 延迟与跨边零干扰，仍应使用按 `DualSideApi.OwnsSeat` 直连 2P 硬件的独立 IO（如适配后的 Maimoller HID）**。
+
+---
+
+## 四、可自改源码 Mod 的适配要点（如 `MaiMaiCoreMod-V`）
 
 对拥有源码的 Mod，推荐直接引用 `SinmaiDualSide.dll`（`Private=false`），配合 `[assembly: MelonOptionalDependencies("SinmaiDualSide")]` 与 `[assembly: DualSideSupport(...)]`：
 

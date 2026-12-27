@@ -56,8 +56,12 @@ internal static class SideInput
             rows.Add(new Rows(Table<Array>(name), NoRepeat));
         _lists = [Table<List<int>[]>("DownButtonList"), Table<List<int>[]>("PushButtonList")];
 
-        h.Patch(Need(typeof(InputManager), "UpdateAmInput"), postfix: new HarmonyMethod(typeof(SideInput), nameof(ClearMaskedRows)));
-        h.Patch(Need(typeof(InputManager), "UpdateTouchPanel"), postfix: new HarmonyMethod(typeof(SideInput), nameof(ClearMaskedRows)));
+        h.Patch(Need(typeof(InputManager), "UpdateAmInput"),
+            prefix: new HarmonyMethod(typeof(SideInput), nameof(CaptureSeat1Buttons)),
+            postfix: new HarmonyMethod(typeof(SideInput), nameof(ClearMaskedRows)));
+        h.Patch(Need(typeof(InputManager), "UpdateTouchPanel"),
+            prefix: new HarmonyMethod(typeof(SideInput), nameof(CaptureSeat1Touch)),
+            postfix: new HarmonyMethod(typeof(SideInput), nameof(ClearMaskedRows)));
 
         var log = AccessTools.TypeByName("IO.TouchPanel.GameInputLog") ?? throw new TypeLoadException("GameInputLog");
         foreach (var name in new[] { "StateOn", "TriggerOn" })
@@ -88,6 +92,17 @@ internal static class SideInput
     {
         _maskSeat1 = mask;
         if (mask) ClearMaskedRows();
+        else SidecarInputBridge.ClearHost();
+    }
+
+    private static void CaptureSeat1Buttons()
+    {
+        if (_maskSeat1) SidecarInputBridge.HostCaptureButtons();
+    }
+
+    private static void CaptureSeat1Touch()
+    {
+        if (_maskSeat1) SidecarInputBridge.HostCaptureTouch();
     }
 
     private static void ClearMaskedRows()

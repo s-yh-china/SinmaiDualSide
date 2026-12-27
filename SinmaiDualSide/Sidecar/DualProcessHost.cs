@@ -50,6 +50,7 @@ internal static class DualProcessHost
         if (_link != null) return;
         _boxA = boxA;
         _right = boxA.RightMonitor;
+        SidecarInputBridge.InitHost();
         _link = new SidecarIpcLink(isServer: true, SidecarRole.Port);
         _link.Start();
 
@@ -228,6 +229,7 @@ internal static class DualProcessHost
         _sidecarProc = null;
         _splitActive = false;
         _sidecarReady = false;
+        SidecarInputBridge.Dispose();
     }
 
     private static void HandlePacket(IpcPacket pkt)

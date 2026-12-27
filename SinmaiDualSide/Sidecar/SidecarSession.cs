@@ -96,9 +96,11 @@ internal static class SidecarSession
                 ?? AccessTools.PropertyGetter(typeof(CameraManager), nameof(CameraManager.ErrorNo)),
             prefix: new HarmonyMethod(typeof(SidecarSession), nameof(ZeroCameraError)));
 
-        // Remote virtual input hooks (for automated Bench / keyboard forwarding; real Maimoller 2P HID works natively alongside).
+        // Remote virtual input + shared-memory native IO4/touch fallback bridge (real Maimoller 2P HID works natively alongside).
         h.Patch(AccessTools.Method(typeof(InputManager), "UpdateAmInput"),
             prefix: new HarmonyMethod(typeof(SidecarSession), nameof(PumpRemoteInput)));
+        h.Patch(AccessTools.Method(typeof(InputManager), "UpdateTouchPanel"),
+            prefix: new HarmonyMethod(typeof(SidecarSession), nameof(PumpBridgedTouch)));
         h.Patch(AccessTools.Method(typeof(Jvs), nameof(Jvs.GetRawState)),
             postfix: new HarmonyMethod(typeof(SidecarSession), nameof(OnJvsRaw)));
         h.Patch(AccessTools.Method(typeof(Jvs), nameof(Jvs.GetTriggerOn)),
@@ -127,6 +129,7 @@ internal static class SidecarSession
 
     internal static void Shutdown()
     {
+        SidecarInputBridge.Dispose();
         _link?.Dispose();
         _link = null;
     }
@@ -514,6 +517,7 @@ internal static class SidecarSession
 
     private static void PumpRemoteInput()
     {
+        SidecarInputBridge.SidecarPumpButtons();
         if (_inputReleaseFrame >= 0 && Time.frameCount >= _inputReleaseFrame)
         {
             HeldButtons.Clear();
@@ -524,16 +528,22 @@ internal static class SidecarSession
         }
     }
 
+    private static void PumpBridgedTouch() => SidecarInputBridge.SidecarPumpTouch();
+
     private static void OnJvsRaw(JvsButtonID button, ref bool __result)
     {
-        if (__result || _inputTriggerFrame < 0) return;
+        if (__result) return;
+        if (SidecarInputBridge.IsButtonRaw(button)) { __result = true; return; }
+        if (_inputTriggerFrame < 0) return;
         var f = Time.frameCount;
         if (f >= _inputTriggerFrame && f < _inputReleaseFrame && HeldButtons.Contains(button)) __result = true;
     }
 
     private static void OnJvsTrigger(JvsButtonID button, ref bool __result)
     {
-        if (__result || Time.frameCount != _inputTriggerFrame) return;
+        if (__result) return;
+        if (SidecarInputBridge.IsButtonTrigger(button)) { __result = true; return; }
+        if (Time.frameCount != _inputTriggerFrame) return;
         if (TriggerButtons.Contains(button)) __result = true;
     }
 
