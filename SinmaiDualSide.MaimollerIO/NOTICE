@@ -1,0 +1,16 @@
+SinmaiDualSide.MaimollerIO
+Copyright 2024 MuNET Team (AquaMai)
+Copyright 2026 violetc
+
+This subproject is derived from the MaimollerIO module of AquaMai
+(https://github.com/MewoLab/AquaMai), licensed under the Apache License, Version 2.0.
+
+Modifications by violetc (2026):
+- Extracted as a standalone MelonLoader mod for SDEZ without requiring ADXHIDIOMod.dll.
+- Added SinmaiDualSide dual-process seat isolation (Sidecar opens 2P HID only, button/touch/LED
+  gated by DualSideApi.OwnsSeat, Service/Test restricted to Host, input latch clear and LED
+  refresh on split/rejoin transitions).
+- Replaced blocking CloseDevice() on shutdown with non-blocking CancelIoEx to prevent exit hangs.
+
+Third-party bundled dependency:
+- HidLibrary (https://github.com/mikeobrien/HidLibrary), licensed under the MIT License.

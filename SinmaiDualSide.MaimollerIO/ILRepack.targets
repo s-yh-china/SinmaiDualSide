@@ -1,0 +1,24 @@
+<Project>
+    <Target Name="MergeHidLibrary" AfterTargets="Build">
+        <PropertyGroup>
+            <CompiledAssembly>$(IntermediateOutputPath)$(TargetName)$(TargetExt)</CompiledAssembly>
+            <MergedAssembly>$(IntermediateOutputPath)$(TargetName).merged$(TargetExt)</MergedAssembly>
+            <HidLibraryDll>$(Pkghidlibrary)\lib\net45\HidLibrary.dll</HidLibraryDll>
+        </PropertyGroup>
+        <ItemGroup>
+            <InputAssemblies Include="$(CompiledAssembly)" />
+            <InputAssemblies Include="$(HidLibraryDll)" />
+        </ItemGroup>
+        <Delete Files="$(MergedAssembly)" Condition="Exists('$(MergedAssembly)')" />
+        <ILRepack Parallel="true"
+                  DebugInfo="false"
+                  AllowDuplicateResources="false"
+                  InputAssemblies="@(InputAssemblies)"
+                  TargetKind="SameAsPrimaryAssembly"
+                  LibraryPath="$(MSBuildThisFileDirectory)..\SinmaiDualSide\Libs;$(MSBuildThisFileDirectory)..\Build"
+                  InternalizeAssembly="HidLibrary"
+                  OutputFile="$(MergedAssembly)" />
+        <Copy SourceFiles="$(MergedAssembly)" DestinationFiles="$(TargetPath)" />
+        <Delete Files="$(MergedAssembly)" />
+    </Target>
+</Project>

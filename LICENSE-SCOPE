@@ -35,7 +35,17 @@ embedded upstream assets, and documentation authored in this repository
     - `SinmaiDualSide/Assets/side-wait.png`
     - `SinmaiDualSide/Assets/side-uneven.png`
 
-## 2. Excluded from MIT License / 不适用本仓库 MIT 许可的内容
+## 2. Separately Licensed Subproject (`SinmaiDualSide.MaimollerIO/`) / 独立许可子项目
+
+- `SinmaiDualSide.MaimollerIO/` is a standalone companion mod derived from the
+  `MaimollerIO` module of AquaMai (`Copyright 2024 MuNET Team`), with dual-process
+  seat isolation modifications (`Copyright 2026 violetc`).
+- It is licensed under the **Apache License, Version 2.0** (see
+  `SinmaiDualSide.MaimollerIO/LICENSE` and `SinmaiDualSide.MaimollerIO/NOTICE`),
+  NOT under this repository's root MIT `LICENSE`.
+- Its compiled distribution embeds `HidLibrary` (MIT License).
+
+## 3. Excluded from MIT License / 不适用本仓库 MIT 许可的内容
 
 1. **Third-party binaries & build references**
    - Any third-party libraries (including `0Harmony.dll` under MIT, `MelonLoader.dll`

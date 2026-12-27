@@ -17,7 +17,7 @@
 这些功能开启后会直接和双进程冲突，请务必关闭：
 
 - **单人模式 `[GameSystem.SinglePlayer]`**：会把画面强行切回单人 1P、隐藏 2P，和本 Mod 目标完全冲突。
-- **Maimoller IO `[GameSystem.MaimollerIO]`**：两个进程会同时抢占 1P 和 2P 两块板子，导致按键乱触发、灯效互相覆盖甚至连接失败。使用 Maimoller 手台时，请改用已适配本 Mod 席位隔离的 IO 方案。
+- **Maimoller IO `[GameSystem.MaimollerIO]`**：两个进程会同时抢占 1P 和 2P 两块板子，导致按键乱触发、灯效互相覆盖甚至连接失败。使用 Maimoller 手台时，请关闭本项并删除 `ADXHIDIOMod.dll`，改用 Release 附带的独立伴生 Mod `SinmaiDualSide.MaimollerIO.dll`（或其他已适配席位隔离的 IO 方案）。
 - **ADX / NPRO HID `[GameSystem.AdxHidInput]`**：两个进程会抢占同一块 HID 设备和内部通信管道，有该硬件时必须关闭。
 - **PDX / FL 独占触摸 `[GameSystem.PdxTouch]`**：独占触摸只能被一个进程打开，2P 进程永远拿不到触摸句柄，会一直报错重连。
 - **串口直连触摸 / 灯板**（`[GameSystem.LightBoardPort]`、`[GameSystem.OldCabLightBoardSupport]`、`[GameSystem.TouchPanelPort]`、`[GameSystem.TouchPanelBaudRate]`、`[Fix.LedBoardReconnect]`）：Windows 的 COM 串口只能被一个程序打开，无法由两个进程同时直连。

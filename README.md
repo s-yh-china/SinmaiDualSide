@@ -21,7 +21,8 @@
 
 1. 下载 Release 中的产物或 [自行构建](#自行构建)。
 2. 将 `SinmaiDualSide.dll` 复制到游戏根目录的 `Mods` 文件夹。
-3. 使用 AquaMai 等第三方 Mod 时，按 [兼容性说明](COMPATIBILITY.md) 关闭会冲突的功能。
+3. 使用 Maimoller 手台时，可同时放入附带的 `SinmaiDualSide.MaimollerIO.dll`（并关闭 AquaMai 的 `[GameSystem.MaimollerIO]`、移除 `ADXHIDIOMod.dll`）。
+4. 使用 AquaMai 等第三方 Mod 时，按 [兼容性说明](COMPATIBILITY.md) 关闭会冲突的功能。
 
 > 其他 Mod 如需适配双进程，见 [Mod 适配与 API 说明](MOD_API.md)。
 
@@ -47,9 +48,10 @@ dotnet build -c Release -p:Platform=x64
 
 ```text
 Build/SinmaiDualSide.dll
+Build/SinmaiDualSide.MaimollerIO.dll
 ```
 
 ## 致谢与许可
 
-- 本项目源码以 **MIT License** 开源，具体适用范围见 [LICENSE](LICENSE) 与 [LICENSE-SCOPE](LICENSE-SCOPE)。
+- 本项目主体源码以 **MIT License** 开源，独立伴生子项目 `SinmaiDualSide.MaimollerIO` 源自 [AquaMai](https://github.com/MewoLab/AquaMai) 并以 **Apache-2.0** 开源，具体适用范围见 [LICENSE](LICENSE)、[LICENSE-SCOPE](LICENSE-SCOPE) 及 `SinmaiDualSide.MaimollerIO/` 下的许可文件。
 - 选歌页交互思路与四张按钮牌贴图（`side-apart.png`、`side-together.png`、`side-wait.png`、`side-uneven.png`）来自 [TOTO-git-q/amelauncher](https://github.com/TOTO-git-q/amelauncher/tree/dual-side)（MIT License, Copyright (c) 2026 TOTO-git-q）。
