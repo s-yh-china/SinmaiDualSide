@@ -56,6 +56,7 @@ internal static class DualSideRuntime
         PreparedCards.Install(h);
         PreparedGamePool.Install(h);
         StagedGameCtrl.Install(h);
+        MusicSelectFastInit.Install(h);
         StagedStart.Install(h);
         DeferredDestroy.Install(h);
         SideChoice.Install(h);
@@ -164,8 +165,17 @@ internal static class DualSideRuntime
         {
             if (!StagedStart.HasAnyActiveJob) MemoryPolicy.FlushPendingCleanup();
             DeferredDestroy.StepCleanup();
-            PreparedCards.StepDualPool();
-            PreparedGamePool.StepWarmup(inSong: false);
+            // Alternate pool priority on idle frames so PreparedCards never starves PreparedGamePool monitors.
+            if ((Time.frameCount & 1) == 0)
+            {
+                PreparedGamePool.StepWarmup(inSong: false);
+                PreparedCards.StepDualPool();
+            }
+            else
+            {
+                PreparedCards.StepDualPool();
+                PreparedGamePool.StepWarmup(inSong: false);
+            }
         }
         else if (FrameBudget.CanRunBackground())
         {

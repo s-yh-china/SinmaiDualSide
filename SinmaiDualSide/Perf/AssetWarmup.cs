@@ -9,7 +9,6 @@ using MelonLoader;
 using Monitor;
 using Monitor.MusicSelect.ChainList;
 using Process;
-using SinmaiDualSide.Core;
 using UnityEngine;
 using Object = UnityEngine.Object;
 using Type = System.Type;
@@ -161,7 +160,7 @@ internal static class AssetWarmup
         var pinned = 0;
         foreach (var (path, count) in prefabs)
         {
-            while (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1)) yield return null;
+            while (FrameBudget.InSong || FrameBudget.IsCoolingDown) yield return null;
             var req = Resources.LoadAsync<GameObject>(path);
             if (req == null) continue;
             while (!req.isDone) yield return null;
@@ -178,7 +177,7 @@ internal static class AssetWarmup
 
         foreach (var sheet in new[] { "Process/MusicSelect/Sprites/Option", "Process/MusicSelect/Sprites/Sort" })
         {
-            while (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1)) yield return null;
+            while (FrameBudget.InSong || FrameBudget.IsCoolingDown) yield return null;
             pinned += LoadAll<Sprite>(sheet).Length;
             yield return null;
         }

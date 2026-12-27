@@ -51,8 +51,8 @@ internal static class PreparedCards
         !(_scrollCardField?.GetValue(__instance) != null
           && _chainObjectListField?.GetValue(__instance) is List<ChainObject> { Count: >= 11 });
 
-    // Builds DaisyChainList standby cards incrementally behind the curtain without waking them (avoids 20+ frames of Canvas.BuildBatch during StageMusicSelect).
-    internal static bool InitChainStep(DaisyChainList list, int countPerStep)
+    // Builds DaisyChainList standby cards incrementally within FrameBudget without waking them.
+    internal static bool InitChainStep(DaisyChainList list)
     {
         if (list == null || _chainObjectListField?.GetValue(list) is not List<ChainObject> cards) return true;
         if (_scrollCardField?.GetValue(list) != null && cards.Count >= 11) return true;
@@ -70,7 +70,7 @@ internal static class PreparedCards
         if (view == null || src == null) { list.Initialize(); return true; }
 
         var done = 0;
-        while (cards.Count < 11 && done < countPerStep)
+        while (cards.Count < 11 && (done == 0 || FrameBudget.HasCpuBudget(urgent: true)))
         {
             var idx = cards.Count;
             var card = Take(src, view);

@@ -56,16 +56,25 @@ internal static class FrameBudget
 
     internal static bool CanRunBackground() => !IsCoolingDown && HasCpuBudget(urgent: false);
 
-    // Limits Unity-heavy ops (Instantiate, SetActive, Destroy) so two heavy spikes never stack in one frame.
-    internal static bool TryConsumeHeavyOp(bool urgent = false)
+    internal static bool CanStartHeavyOp(bool urgent = false)
     {
         var allowBypass = urgent && _consecutiveCooldowns > MaxConsecutiveCooldowns;
         if (IsCoolingDown && !allowBypass) return false;
         var limit = InSong ? 1 : 2;
-        if (_heavyUsed >= limit) return false;
-        if (!allowBypass && !HasCpuBudget(urgent)) return false;
+        return _heavyUsed < limit && (allowBypass || HasCpuBudget(urgent));
+    }
+
+    internal static void RecordHeavyOp(bool urgent = false)
+    {
         _heavyUsed++;
-        if (allowBypass) _consecutiveCooldowns = 0;
+        if (urgent && _consecutiveCooldowns > MaxConsecutiveCooldowns) _consecutiveCooldowns = 0;
+    }
+
+    // Limits Unity-heavy ops (Instantiate, SetActive, Destroy) so two heavy spikes never stack in one frame.
+    internal static bool TryConsumeHeavyOp(bool urgent = false)
+    {
+        if (!CanStartHeavyOp(urgent)) return false;
+        RecordHeavyOp(urgent);
         return true;
     }
 

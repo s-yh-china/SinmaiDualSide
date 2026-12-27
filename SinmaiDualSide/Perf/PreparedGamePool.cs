@@ -307,15 +307,23 @@ internal static class PreparedGamePool
     private static GameObject GetGameObject(Object obj) => obj as GameObject ?? (obj as Component)?.gameObject;
     private static Transform GetTransform(Object obj) => obj is GameObject go ? go.transform : (obj as Component)?.transform;
 
-    private static bool BeforeCreateMonitor(ProcessBase __instance, GameObject prefs, Transform parent, ref GameObject __result)
+    // Direct monitor checkout used by StagedStart (bypasses ProcessBase.CreateInstanceAndSetParent hook to avoid re-entrancy).
+    internal static GameObject TakeMonitor(GameObject prefs, Transform parent)
     {
-        if (StagedStart.TryTakePreMonitor(__instance, out var preMon)) { __result = preMon; return false; }
-        if (prefs == null || parent == null || _canvasStaging == null) return true;
-        if (!Entries.TryGetValue(prefs.GetInstanceID(), out var entry) || !entry.IsMonitor || entry.Ready.Count == 0)
-        {
-            if (entry is { IsMonitor: true }) _monMisses++;
-            return true;
-        }
+        if (prefs == null) return null;
+        if (TryDequeueMonitor(prefs, parent, out var pooled)) return pooled;
+        var created = Object.Instantiate(prefs, parent);
+        created.transform.localScale = Vector3.one;
+        created.transform.localRotation = Quaternion.identity;
+        created.transform.localPosition = Vector3.zero;
+        return created;
+    }
+
+    private static bool TryDequeueMonitor(GameObject prefs, Transform parent, out GameObject monitor)
+    {
+        monitor = null;
+        if (prefs == null || parent == null || _canvasStaging == null) return false;
+        if (!Entries.TryGetValue(prefs.GetInstanceID(), out var entry) || !entry.IsMonitor) return false;
 
         while (entry.Ready.Count > 0)
         {
@@ -332,11 +340,18 @@ internal static class PreparedGamePool
                 go.transform.localPosition = Vector3.zero;
                 go.SetActive(true);
                 _monHits++;
-                __result = go;
-                return false;
+                monitor = go;
+                return true;
             }
         }
         _monMisses++;
+        return false;
+    }
+
+    private static bool BeforeCreateMonitor(ProcessBase __instance, GameObject prefs, Transform parent, ref GameObject __result)
+    {
+        if (StagedStart.TryTakePreMonitor(__instance, out var preMon)) { __result = preMon; return false; }
+        if (TryDequeueMonitor(prefs, parent, out var pooled)) { __result = pooled; return false; }
         return true;
     }
 
