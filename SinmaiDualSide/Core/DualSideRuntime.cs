@@ -58,6 +58,7 @@ internal static class DualSideRuntime
         SongListCache.Install(h);
         PreparedCards.Install(h);
         PreparedGamePool.Install(h);
+        StagedGameCtrl.Install(h);
         StagedStart.Install(h);
         DeferredDestroy.Install(h);
         SideChoice.Install(h);

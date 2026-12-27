@@ -1,12 +1,14 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
+using DB;
 using HarmonyLib;
 using IO;
 using MAI2.Util;
 using Manager;
 using MelonLoader;
 using Monitor;
+using Monitor.Game;
 using Process;
 using SinmaiDualSide.Core;
 using UI.DaisyChainList;
@@ -49,7 +51,24 @@ internal static class StagedStart
     private static readonly FieldInfo MsBtnCtrlField = AccessTools.Field(typeof(MusicSelectMonitor), "_buttonController");
     private static readonly FieldInfo MsInfoBtnCtrlField = AccessTools.Field(typeof(MusicSelectMonitor), "_infoButtonController");
     private static readonly FieldInfo MsDiffCtrlField = AccessTools.Field(typeof(MusicSelectMonitor), "_difficultyContoroller");
+    private static readonly FieldInfo MsGenreTabCtrlField = AccessTools.Field(typeof(MusicSelectMonitor), "_genreTabController");
+    private static readonly FieldInfo MsConnectMatchField = AccessTools.Field(typeof(MusicSelectMonitor), "_connectMatchingController");
+    private static readonly FieldInfo MsOptionSummaryField = AccessTools.Field(typeof(MusicSelectMonitor), "_optionSummary");
     private static readonly FieldInfo MsMainField = AccessTools.Field(typeof(MonitorBase), "Main");
+    private static readonly FieldInfo MsBaseMonIndexField = AccessTools.Field(typeof(MonitorBase), "monitorIndex");
+    private static readonly FieldInfo MsBaseActiveField = AccessTools.Field(typeof(MonitorBase), "isPlayerActive");
+    private static readonly FieldInfo ConnectInfoField = AccessTools.Field(typeof(ConnectMatchingController), "_connectInfo");
+    private static readonly FieldInfo MsOtherSpriteField = AccessTools.Field(typeof(MusicSelectMonitor), "_otherSprite");
+    private static readonly FieldInfo MsGenreSpriteField = AccessTools.Field(typeof(MusicSelectMonitor), "_genreSprite");
+    private static readonly FieldInfo MsLevelSpriteField = AccessTools.Field(typeof(MusicSelectMonitor), "_levelSprite");
+    private static readonly FieldInfo MsNameSpriteField = AccessTools.Field(typeof(MusicSelectMonitor), "_nameSprite");
+    private static readonly FieldInfo MsRankTabSpriteField = AccessTools.Field(typeof(MusicSelectMonitor), "_rankTabSprite");
+    private static readonly FieldInfo MsVersionSpriteField = AccessTools.Field(typeof(MusicSelectMonitor), "_versionSprite");
+    private static readonly FieldInfo MsTournamentSpriteField = AccessTools.Field(typeof(MusicSelectMonitor), "_tournamentSprite");
+    private static readonly FieldInfo MsOptionSpriteField = AccessTools.Field(typeof(MusicSelectMonitor), "_optionSprite");
+    private static readonly FieldInfo MsFcapSpriteField = AccessTools.Field(typeof(MusicSelectMonitor), "_fcapSprite");
+    private static readonly FieldInfo MsRankSpriteField = AccessTools.Field(typeof(MusicSelectMonitor), "_rankSprite");
+    private static readonly FieldInfo MsCompSpriteField = AccessTools.Field(typeof(MusicSelectMonitor), "_compSprite");
     private static readonly FieldInfo MsFreedomPrefabField = AccessTools.Field(typeof(MusicSelectMonitor), "_originalFreedomModeTimeUp");
     private static readonly FieldInfo MsFreedomAnimField = AccessTools.Field(typeof(MusicSelectMonitor), "_freedomModeTimeUpAnimator");
     private static readonly FieldInfo MsMissionWinPrefabField = AccessTools.Field(typeof(MusicSelectMonitor), "_missionWindowPrefab");
@@ -95,12 +114,21 @@ internal static class StagedStart
     private static readonly HashSet<ResultMonitor> DoneResultInit = [];
     private static readonly HashSet<MusicSelectMonitor> DoneMsSetData = [];
     private static readonly HashSet<MusicSelectMonitor> DoneMsMissionInit = [];
+    private static readonly HashSet<GenreSelectController> DoneMsGenreTabInit = [];
     private static readonly HashSet<DaisyChainList> DoneAdvancedInit = [];
     private static readonly Dictionary<ResultProcess, (int Frame, List<Action> List)> DeferredResultActions = new();
     private static readonly Dictionary<MusicSelectProcess, (int Frame, List<Action> List)> DeferredMusicStartSeqs = new();
 
+    private static SharedMsSprites _sharedMsSprites;
     private static ProcessBase _activeOnStartProcess;
     private static int _stagedCount, _preMonHits;
+
+    private sealed class SharedMsSprites
+    {
+        internal Sprite Other;
+        internal Dictionary<int, Sprite> Genre, Level, Name, RankTab, Version, Tournament, Option;
+        internal Sprite[] Fcap, Rank, Comp;
+    }
 
     internal static bool DeferResultMonitorSubtrees { get; private set; }
     internal static bool HasAnyActiveJob => ActiveJobs.Count > 0;
@@ -120,13 +148,19 @@ internal static class StagedStart
         foreach (var q in PreMonitors.Values)
             while (q.Count > 0) DestroyIfAlive(q.Dequeue());
         PreMonitors.Clear();
-        foreach (var go in PreGameCtrls.Values) DestroyIfAlive(go);
+        foreach (var go in PreGameCtrls.Values)
+        {
+            StagedGameCtrl.Forget(go);
+            DestroyIfAlive(go);
+        }
         PreGameCtrls.Clear();
+        StagedGameCtrl.Clear();
         ReadyToStart.Clear();
         DoneTrackStartInit.Clear();
         DoneResultInit.Clear();
         DoneMsSetData.Clear();
         DoneMsMissionInit.Clear();
+        DoneMsGenreTabInit.Clear();
         DoneAdvancedInit.Clear();
         DeferredResultActions.Clear();
         DeferredMusicStartSeqs.Clear();
@@ -161,7 +195,32 @@ internal static class StagedStart
         }
 
         h.Patch(AccessTools.Method(typeof(MusicSelectMonitor), nameof(MusicSelectMonitor.Initialize), [typeof(int), typeof(bool)]),
+            prefix: new HarmonyMethod(typeof(StagedStart), nameof(BeforeMsMonitorInit)),
             transpiler: new HarmonyMethod(typeof(StagedStart), nameof(SkipPrebuiltMissionInMonitorInit)));
+
+        var skipInactiveMs = new HarmonyMethod(typeof(StagedStart), nameof(SkipInactiveMsMonitor));
+        foreach (var name in new[]
+        {
+            nameof(MusicSelectMonitor.ViewUpdate),
+            nameof(MusicSelectMonitor.UpdateRivalScore),
+            nameof(MusicSelectMonitor.SetRivalScore),
+            nameof(MusicSelectMonitor.UpdateActiveRivalData),
+            nameof(MusicSelectMonitor.SetActiveRivalData),
+            nameof(MusicSelectMonitor.ChangeRivalScoreType),
+            nameof(MusicSelectMonitor.UpdateNationalDataObject),
+            nameof(MusicSelectMonitor.SetNationalData),
+            nameof(MusicSelectMonitor.UpdateActiveNationalData),
+            nameof(MusicSelectMonitor.SetActiveNationalData),
+            nameof(MusicSelectMonitor.ChangeNationalDataDisplayType)
+        })
+        {
+            var m = AccessTools.Method(typeof(MusicSelectMonitor), name);
+            if (m != null) h.Patch(m, prefix: skipInactiveMs);
+        }
+        var genreTabInit = AccessTools.Method(typeof(GenreSelectController), nameof(GenreSelectController.Initialize), [typeof(int)]);
+        if (genreTabInit != null) h.Patch(genreTabInit, prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneMsGenreTabInit)));
+        var connectInit = AccessTools.Method(typeof(ConnectMatchingController), nameof(ConnectMatchingController.Initialize), Type.EmptyTypes);
+        if (connectInit != null) h.Patch(connectInit, prefix: new HarmonyMethod(typeof(StagedStart), nameof(SkipDoneMsConnectMatchInit)));
 
         var skipInactiveResult = new HarmonyMethod(typeof(StagedStart), nameof(SkipInactiveResultMonitor));
         foreach (var name in new[] { "InitRivalScore", "SetRivalScore" })
@@ -193,6 +252,109 @@ internal static class StagedStart
     }
 
     private static bool SkipInactiveResultMonitor(ResultMonitor __instance) => !DualSideRuntime.Seeded || __instance.IsActive();
+    private static bool SkipInactiveMsMonitor(MusicSelectMonitor __instance) => !DualSideRuntime.Seeded || __instance.IsActive();
+    private static bool SkipDoneMsGenreTabInit(GenreSelectController __instance) => !DoneMsGenreTabInit.Remove(__instance);
+    private static bool SkipDoneMsConnectMatchInit(ConnectMatchingController __instance) => ConnectInfoField?.GetValue(__instance) == null;
+
+    // Short-circuits hidden MusicSelectMonitor.Initialize while preserving shared read-only tab/medal sprite tables for MonitorArray[0].
+    private static bool BeforeMsMonitorInit(MusicSelectMonitor __instance, int playerIndex, bool isActive)
+    {
+        if (!DualSideRuntime.Seeded || isActive || __instance == null) return true;
+
+        MsBaseMonIndexField?.SetValue(__instance, playerIndex);
+        MsBaseActiveField?.SetValue(__instance, false);
+        if (MsBtnCtrlField?.GetValue(__instance) is Component btn) btn.gameObject.SetActive(false);
+        if (MsDiffCtrlField?.GetValue(__instance) is Component diff) diff.gameObject.SetActive(false);
+        if (MsOptionSummaryField?.GetValue(__instance) is Component summary) summary.gameObject.SetActive(false);
+        __instance.SetBlur(false);
+
+        if (MsAssetMgrField?.GetValue(__instance) is AssetManager assetMgr)
+            ApplySharedMsSprites(__instance, GetOrBuildSharedMsSprites(assetMgr));
+        if (MsProcessField?.GetValue(__instance) is IMusicSelectProcess proc)
+            proc.SendMessage(new Message(ProcessType.CommonProcess, 20020, playerIndex, false));
+        return false;
+    }
+
+    private static SharedMsSprites GetOrBuildSharedMsSprites(AssetManager assetMgr)
+    {
+        if (_sharedMsSprites != null) return _sharedMsSprites;
+        var dm = Singleton<DataManager>.Instance;
+        var s = new SharedMsSprites
+        {
+            Other = assetMgr.GetTabTitleSprite("UI_CLC_TabTitle_Others"),
+            Genre = new Dictionary<int, Sprite>(),
+            Level = new Dictionary<int, Sprite>(),
+            Name = new Dictionary<int, Sprite>(),
+            RankTab = new Dictionary<int, Sprite>(),
+            Version = new Dictionary<int, Sprite>(),
+            Tournament = new Dictionary<int, Sprite>(),
+            Option = new Dictionary<int, Sprite>(),
+            Fcap = new Sprite[5],
+            Rank = new Sprite[14],
+            Comp = new Sprite[3]
+        };
+        foreach (int id in Enum.GetValues(typeof(Manager.MaiStudio.MusicGenreName.Table)))
+            s.Genre[id] = assetMgr.GetTabTitleSprite(dm.GetMusicGenre(id).FileName);
+        foreach (int id in Enum.GetValues(typeof(Manager.MaiStudio.MusicLevelName.Table)))
+            s.Level[id] = assetMgr.GetTabTitleSprite(dm.GetMusicLevel(id).FileName);
+        foreach (int id in Enum.GetValues(typeof(Manager.MaiStudio.MusicNameSortName.Table)))
+            s.Name[id] = assetMgr.GetTabTitleSprite(dm.GetMusicNameSort(id).FileName);
+
+        string[] rankTabPaths =
+        [
+            "Common/Sprites/RankImage/UI_TTR_Rank_D", "Common/Sprites/RankImage/UI_TTR_Rank_C",
+            "Common/Sprites/RankImage/UI_TTR_Rank_B", "Common/Sprites/RankImage/UI_TTR_Rank_BB",
+            "Common/Sprites/RankImage/UI_CMN_TabTitle_Rank_BBB", "Common/Sprites/RankImage/UI_CMN_TabTitle_Rank_A",
+            "Common/Sprites/RankImage/UI_CMN_TabTitle_Rank_AA", "Common/Sprites/RankImage/UI_CMN_TabTitle_Rank_AAA",
+            "Common/Sprites/RankImage/UI_CMN_TabTitle_Rank_S", "Common/Sprites/RankImage/UI_CMN_TabTitle_Rank_Sp",
+            "Common/Sprites/RankImage/UI_CMN_TabTitle_Rank_SS", "Common/Sprites/RankImage/UI_CMN_TabTitle_Rank_SSp",
+            "Common/Sprites/RankImage/UI_CMN_TabTitle_Rank_SSS", "Common/Sprites/RankImage/UI_CMN_TabTitle_Rank_SSSp"
+        ];
+        foreach (int id in Enum.GetValues(typeof(Manager.MaiStudio.MusicClearRankName.Table)))
+            s.RankTab[id] = AssetWarmup.Load<Sprite>(rankTabPaths[id]);
+
+        var versions = dm.GetMusicVersions();
+        for (var i = 0; i < versions.Count; i++)
+            s.Version[i] = assetMgr.GetTabTitleSprite(dm.GetMusicVersion(i).FileName);
+        foreach (var kv in Singleton<ScoreRankingManager>.Instance.ScoreRankings)
+        {
+            var tex = assetMgr.GetScoreRankingTexture2D(kv.Value.Id);
+            s.Tournament[kv.Key] = tex != null
+                ? Sprite.Create(tex, new Rect(0f, 0f, tex.width, tex.height), new Vector2(0.5f, 0.5f))
+                : null;
+        }
+        for (var opt = OptionCategoryID.SpeedSetting; opt < OptionCategoryID.End; opt++)
+            s.Option[(int)opt] = assetMgr.GetTabTitleSprite(opt.GetFilename());
+
+        s.Fcap[1] = AssetWarmup.Load<Sprite>("Process/MusicSelect/Sprites/MusicSelect/Medal/UI_MSS_Allclear_Icon_FC");
+        s.Fcap[2] = AssetWarmup.Load<Sprite>("Process/MusicSelect/Sprites/MusicSelect/Medal/UI_MSS_Allclear_Icon_FCp");
+        s.Fcap[3] = AssetWarmup.Load<Sprite>("Process/MusicSelect/Sprites/MusicSelect/Medal/UI_MSS_Allclear_Icon_AP");
+        s.Fcap[4] = AssetWarmup.Load<Sprite>("Process/MusicSelect/Sprites/MusicSelect/Medal/UI_MSS_Allclear_Icon_APp");
+        s.Rank[8] = AssetWarmup.Load<Sprite>("Common/Sprites/RankImage/UI_MSS_Allclear_Icon_S");
+        s.Rank[9] = AssetWarmup.Load<Sprite>("Common/Sprites/RankImage/UI_MSS_Allclear_Icon_Sp");
+        s.Rank[10] = AssetWarmup.Load<Sprite>("Common/Sprites/RankImage/UI_MSS_Allclear_Icon_SS");
+        s.Rank[11] = AssetWarmup.Load<Sprite>("Common/Sprites/RankImage/UI_MSS_Allclear_Icon_SSp");
+        s.Rank[12] = AssetWarmup.Load<Sprite>("Common/Sprites/RankImage/UI_MSS_Allclear_Icon_SSS");
+        s.Rank[13] = AssetWarmup.Load<Sprite>("Common/Sprites/RankImage/UI_MSS_Allclear_Icon_SSSp");
+        s.Comp[1] = AssetWarmup.Load<Sprite>("Process/MusicSelect/Sprites/MusicSelect/Medal/UI_MSS_Allclear_Icon_DX_Silver");
+        s.Comp[2] = AssetWarmup.Load<Sprite>("Process/MusicSelect/Sprites/MusicSelect/Medal/UI_MSS_Allclear_Icon_DX_Gold");
+        return _sharedMsSprites = s;
+    }
+
+    private static void ApplySharedMsSprites(MusicSelectMonitor mon, SharedMsSprites s)
+    {
+        MsOtherSpriteField?.SetValue(mon, s.Other);
+        MsGenreSpriteField?.SetValue(mon, s.Genre);
+        MsLevelSpriteField?.SetValue(mon, s.Level);
+        MsNameSpriteField?.SetValue(mon, s.Name);
+        MsRankTabSpriteField?.SetValue(mon, s.RankTab);
+        MsVersionSpriteField?.SetValue(mon, s.Version);
+        MsTournamentSpriteField?.SetValue(mon, s.Tournament);
+        MsOptionSpriteField?.SetValue(mon, s.Option);
+        MsFcapSpriteField?.SetValue(mon, s.Fcap);
+        MsRankSpriteField?.SetValue(mon, s.Rank);
+        MsCompSpriteField?.SetValue(mon, s.Comp);
+    }
 
     // Called directly from DualSideRuntime.TurnBegins after switching to the manager's side.
     internal static void Step(ProcessManager mgr)
@@ -384,6 +546,7 @@ internal static class StagedStart
                 if (go != null && PreGameCtrls.TryGetValue(go.transform, out var ctrl))
                 {
                     PreGameCtrls.Remove(go.transform);
+                    StagedGameCtrl.Forget(ctrl);
                     DestroyIfAlive(ctrl);
                 }
                 DestroyIfAlive(go);
@@ -473,8 +636,17 @@ internal static class StagedStart
         if (!Singleton<UserDataManager>.Instance.GetUserData(side).IsEntry || activeMon == null) yield break;
 
         if (GameCtrlPrefabField?.GetValue(activeMon) is GameObject ctrlPrefab)
-            PreGameCtrls[activeMon.transform] = PreparedGamePool.TakeActive(ctrlPrefab, activeMon.transform);
-        yield return true;
+        {
+            var ctrlGo = PreparedGamePool.TakeActive(ctrlPrefab, activeMon.transform);
+            PreGameCtrls[activeMon.transform] = ctrlGo;
+            yield return true;
+
+            if (ctrlGo != null)
+            {
+                var steps = StagedGameCtrl.BuildSteps(ctrlGo.GetComponent<GameCtrl>());
+                while (steps.MoveNext()) yield return true;
+            }
+        }
     }
 
     private static IEnumerator<bool> StageResult(ResultProcess proc, ProcessDataContainer box, int side)
@@ -590,18 +762,21 @@ internal static class StagedStart
             yield return true;
         }
 
-        var hiddenMon = (side == 0 ? right : left).GetComponent<MusicSelectMonitor>();
+        if (MsGenreTabCtrlField?.GetValue(activeMon) is GenreSelectController tabCtrl)
+        {
+            tabCtrl.Initialize(side);
+            DoneMsGenreTabInit.Add(tabCtrl);
+            yield return true;
+        }
+        if (MsConnectMatchField?.GetValue(activeMon) is ConnectMatchingController connCtrl)
+        {
+            connCtrl.Initialize();
+            yield return true;
+        }
         MsInitRivalMethod?.Invoke(activeMon, null);
         yield return true;
         MsInitNationalMethod?.Invoke(activeMon, null);
         yield return true;
-        if (hiddenMon != null)
-        {
-            MsInitRivalMethod?.Invoke(hiddenMon, null);
-            yield return true;
-            MsInitNationalMethod?.Invoke(hiddenMon, null);
-            yield return true;
-        }
     }
 
     private static void InstantiateMsSubPrefab(MusicSelectMonitor mon, MusicSelectProcess proc, int side,

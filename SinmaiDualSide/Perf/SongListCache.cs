@@ -49,7 +49,7 @@ internal static class SongListCache
     private static FieldInfo[] _cachedFields;
     private static FieldInfo _connectListField, _favListField, _rateListField, _utage1PField, _utage2PField;
     private static FieldInfo _catSortField, _musicSortField, _playStatusField, _combineMusicDataListField, _combineMaiListField;
-    private static FieldInfo _subSeqField, _extraCatCountField;
+    private static FieldInfo _subSeqField, _extraCatCountField, _categoryMedalListField;
     private static PropertyInfo _catNameListProp, _isLevelProp, _isRankProp, _isVersionProp, _isScoreSortProp;
     private static MethodInfo _setConnectData, _isMaiListMethod;
 
@@ -60,8 +60,9 @@ internal static class SongListCache
     [PerSide] private static string _listKey;
     [PerSide] private static object[] _listValues;
     [PerSide] private static Dictionary<string, SortEntry> _sortCache;
+    [PerSide] private static Dictionary<string, List<MusicSelectProcess.CategoryData>> _medalCache;
 
-    private static int _listHits, _listMisses, _sortHits, _sortMisses;
+    private static int _listHits, _listMisses, _sortHits, _sortMisses, _medalHits, _medalMisses;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
@@ -100,6 +101,7 @@ internal static class SongListCache
         _combineMaiListField = AccessTools.Field(t, "_combineMaiListDataList");
         _subSeqField = AccessTools.Field(t, "_currentPlayerSubSequence");
         _extraCatCountField = AccessTools.Field(t, "_currentExtraCategoryCount");
+        _categoryMedalListField = AccessTools.Field(t, "_categoryMedalList");
         _catNameListProp = AccessTools.Property(t, "CategoryNameList");
         _isLevelProp = AccessTools.Property(t, "IsLevelCategory");
         _isRankProp = AccessTools.Property(t, "IsRankCategory");
@@ -117,6 +119,11 @@ internal static class SongListCache
         if (catSort != null && _catSortField != null && _musicSortField != null && _catNameListProp != null)
             h.Patch(catSort, prefix: new HarmonyMethod(typeof(SongListCache), nameof(BeforeCategoryTabSort)),
                 postfix: new HarmonyMethod(typeof(SongListCache), nameof(AfterCategoryTabSort)));
+
+        var catMedal = AccessTools.Method(t, "CategoryMedal", Type.EmptyTypes);
+        if (catMedal != null && _categoryMedalListField != null && _combineMusicDataListField != null)
+            h.Patch(catMedal, prefix: new HarmonyMethod(typeof(SongListCache), nameof(BeforeCategoryMedal)),
+                postfix: new HarmonyMethod(typeof(SongListCache), nameof(AfterCategoryMedal)));
     }
 
     internal static void OnParted()
@@ -132,6 +139,7 @@ internal static class SongListCache
                 _listKey = null;
                 _listValues = null;
                 _sortCache = null;
+                _medalCache = null;
             }
             finally { DualSideRuntime.Switch(was); }
         }
@@ -145,6 +153,7 @@ internal static class SongListCache
         _listKey = null;
         _listValues = null;
         _sortCache = null;
+        _medalCache = null;
     }
 
     private static void RememberPlayedSong()
@@ -391,9 +400,78 @@ internal static class SongListCache
         };
     }
 
+    private static string BuildMedalKey(MusicSelectProcess proc, int side)
+    {
+        var u = Singleton<UserDataManager>.Instance.GetUserData(side);
+        if (u is not { IsEntry: true }) return null;
+        if (_combineMusicDataListField?.GetValue(proc) is not List<ReadOnlyCollection<MusicSelectProcess.CombineMusicSelectData>> combineList) return null;
+        var hash = 17;
+        var st = proc.ScoreType;
+        unchecked
+        {
+            hash = hash * 31 + combineList.Count;
+            foreach (var cat in combineList)
+            {
+                var cnt = cat?.Count ?? 0;
+                hash = hash * 31 + cnt;
+                if (cnt > 0)
+                {
+                    hash = hash * 31 + cat[0].GetID(st);
+                    hash = hash * 31 + cat[cnt - 1].GetID(st);
+                }
+            }
+        }
+        return $"{side}|{u.Detail.UserID}|{GameManager.MusicTrackNumber}|{(int)st}|{hash}";
+    }
+
+    private static List<MusicSelectProcess.CategoryData> CloneMedals(List<MusicSelectProcess.CategoryData> source)
+    {
+        var copy = new List<MusicSelectProcess.CategoryData>(source.Count);
+        foreach (var cat in source)
+        {
+            var srcArr = cat?.MedalDatas;
+            var arr = srcArr != null ? new MusicSelectProcess.MedalData[srcArr.Length] : null;
+            if (srcArr != null)
+            {
+                for (var i = 0; i < srcArr.Length; i++)
+                {
+                    var m = srcArr[i];
+                    arr[i] = m != null ? new MusicSelectProcess.MedalData { MinimumClearRank = m.MinimumClearRank, MinimumCombo = m.MinimumCombo } : null;
+                }
+            }
+            copy.Add(new MusicSelectProcess.CategoryData { MedalDatas = arr });
+        }
+        return copy;
+    }
+
+    private static bool BeforeCategoryMedal(MusicSelectProcess __instance)
+    {
+        if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1) || _medalCache == null) return true;
+        var side = DualSideRuntime.Current;
+        var key = BuildMedalKey(__instance, side);
+        if (key == null || !_medalCache.TryGetValue(key, out var cached) || cached == null) { _medalMisses++; return true; }
+        if (_categoryMedalListField.GetValue(__instance) is not List<MusicSelectProcess.CategoryData>[] medalLists || side >= medalLists.Length) return true;
+        foreach (var list in medalLists) list?.Clear();
+        medalLists[side].AddRange(CloneMedals(cached));
+        _medalHits++;
+        return false;
+    }
+
+    private static void AfterCategoryMedal(MusicSelectProcess __instance)
+    {
+        if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1)) return;
+        var side = DualSideRuntime.Current;
+        var key = BuildMedalKey(__instance, side);
+        if (key == null) return;
+        if (_categoryMedalListField.GetValue(__instance) is not List<MusicSelectProcess.CategoryData>[] medalLists || side >= medalLists.Length || medalLists[side] == null) return;
+        _medalCache ??= new Dictionary<string, List<MusicSelectProcess.CategoryData>>(4, StringComparer.Ordinal);
+        if (_medalCache.Count >= 8) _medalCache.Clear();
+        _medalCache[key] = CloneMedals(medalLists[side]);
+    }
+
     internal static void ReportStats()
     {
-        if (_listHits == 0 && _listMisses == 0 && _sortHits == 0 && _sortMisses == 0) return;
-        MelonLogger.Msg($"[DualSide] SongListCache stats: listHits={_listHits} listMisses={_listMisses} sortHits={_sortHits} sortMisses={_sortMisses}");
+        if (_listHits == 0 && _listMisses == 0 && _sortHits == 0 && _sortMisses == 0 && _medalHits == 0 && _medalMisses == 0) return;
+        MelonLogger.Msg($"[DualSide] SongListCache stats: listHits={_listHits} listMisses={_listMisses} sortHits={_sortHits} sortMisses={_sortMisses} medalHits={_medalHits} medalMisses={_medalMisses}");
     }
 }

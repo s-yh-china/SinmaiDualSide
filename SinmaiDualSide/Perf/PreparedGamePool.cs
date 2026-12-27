@@ -38,7 +38,8 @@ internal static class PreparedGamePool
     private static readonly List<Entry> Order = [];
     private static GameObject _staging, _canvasStaging;
     private static int _cursor, _poolHits, _poolMisses, _monHits, _monMisses;
-    private static bool _gameNotesRegistered, _spritesPreloaded;
+    private static bool _gameNotesRegistered;
+    internal static bool SpritesPreloaded { get; private set; }
     private static FieldInfo _resultBgCanvasField, _resultMainField;
     private static FieldInfo _tePlayingIdxField, _teParticlesField, _teControllersField;
 
@@ -83,11 +84,11 @@ internal static class PreparedGamePool
         }
     }
 
-    private static bool SkipRedundantPreLoad() => !(DualSideRuntime.Seeded && _spritesPreloaded);
+    private static bool SkipRedundantPreLoad() => !(DualSideRuntime.Seeded && SpritesPreloaded);
 
     private static bool FastSetUpParticle(TouchEffect __instance, int monitorIndex)
     {
-        if (!DualSideRuntime.Seeded || !_spritesPreloaded || _teParticlesField == null || _teControllersField == null) return true;
+        if (!DualSideRuntime.Seeded || !SpritesPreloaded || _teParticlesField == null || _teControllersField == null) return true;
         if (_teParticlesField.GetValue(__instance) is not GameObject[] roots || roots.Length < 7) return true;
         if (_teControllersField.GetValue(__instance) is not Array ctrls || ctrls.Length < 7) return true;
         var ctrlType = _teControllersField.FieldType.GetElementType();
@@ -113,15 +114,15 @@ internal static class PreparedGamePool
 
     private static bool BeforeSpritePreLoaderAwake(GameSpritePreLoader __instance)
     {
-        if (!_spritesPreloaded) return true;
+        if (!SpritesPreloaded) return true;
         __instance.gameObject.SetActive(false);
         return false;
     }
 
     private static void AfterSpritePreLoaderAwake()
     {
-        if (_spritesPreloaded) return;
-        _spritesPreloaded = true;
+        if (SpritesPreloaded) return;
+        SpritesPreloaded = true;
         foreach (var dir in new[] { "Process/Game/Sprites", "Textures/hy", "Textures/me" })
             foreach (var tex in Resources.LoadAll<Texture2D>(dir))
                 if (tex != null) tex.hideFlags |= HideFlags.DontUnloadUnusedAsset;
