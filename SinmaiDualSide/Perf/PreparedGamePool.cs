@@ -276,31 +276,52 @@ internal static class PreparedGamePool
     {
         if (Order.Count == 0 || _staging == null || !FrameBudget.CanRunBackground()) return;
 
+        var made = 0;
+        if (!inSong)
+        {
+            // Fill one heavy monitor/effect entry first so a cursor parked on light notes never starves IsHeavy pools.
+            for (var i = 0; i < Order.Count; i++)
+            {
+                var heavy = Order[i];
+                if (heavy.Prefab == null || !heavy.IsHeavy || heavy.Ready.Count >= heavy.TargetCount) continue;
+                if (!FrameBudget.TryConsumeHeavyOp()) break;
+                if (TryInstantiateEntry(heavy)) { made++; break; }
+            }
+        }
+
         var maxItems = inSong ? MaxInSongItemsPerFrame : MaxPoolItemsPerFrame;
-        int made = 0, checkedCount = 0;
+        var checkedCount = 0;
         while (checkedCount < Order.Count && made < maxItems && FrameBudget.HasCpuBudget())
         {
             var entry = Order[_cursor++ % Order.Count];
             checkedCount++;
             if (entry.Prefab == null || entry.Ready.Count >= entry.TargetCount) continue;
-            if (inSong && entry.IsHeavy) continue;
-            if (entry.IsHeavy && (made > 0 || !FrameBudget.TryConsumeHeavyOp())) continue;
+            if (entry.IsHeavy)
+            {
+                if (inSong || made > 0 || !FrameBudget.TryConsumeHeavyOp()) continue;
+                if (TryInstantiateEntry(entry)) break;
+                continue;
+            }
+            if (TryInstantiateEntry(entry)) made++;
+        }
+    }
 
-            try
-            {
-                var host = entry.UseCanvas ? _canvasStaging.transform : _staging.transform;
-                var inst = Object.Instantiate(entry.Prefab, host);
-                var go = GetGameObject(inst);
-                if (go != null) go.SetActive(false);
-                entry.Ready.Enqueue(inst);
-                made++;
-                if (entry.IsHeavy) break;
-            }
-            catch (Exception ex)
-            {
-                MelonLogger.Warning($"[DualSide] PreparedGamePool warmup failed for {entry.Prefab.name}: {ex.Message}");
-                entry.TargetCount = 0;
-            }
+    private static bool TryInstantiateEntry(Entry entry)
+    {
+        try
+        {
+            var host = entry.UseCanvas ? _canvasStaging.transform : _staging.transform;
+            var inst = Object.Instantiate(entry.Prefab, host);
+            var go = GetGameObject(inst);
+            if (go != null) go.SetActive(false);
+            entry.Ready.Enqueue(inst);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            MelonLogger.Warning($"[DualSide] PreparedGamePool warmup failed for {entry.Prefab.name}: {ex.Message}");
+            entry.TargetCount = 0;
+            return false;
         }
     }
 
