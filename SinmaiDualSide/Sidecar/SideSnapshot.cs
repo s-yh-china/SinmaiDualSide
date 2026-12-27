@@ -5,6 +5,7 @@ using AMDaemon.Allnet;
 using HarmonyLib;
 using MAI2.Util;
 using Manager;
+using Manager.Achieve;
 using Manager.Operation;
 using Net;
 using Net.VO.Mai2;
@@ -198,6 +199,10 @@ internal static class SideSnapshot
             }
             Singleton<EventManager>.Instance?.UpdateEvent();
             Singleton<FestaManager>.Instance?.Initalize();
+            Singleton<CollectionAchieve>.Instance?.Initialize();
+            Singleton<MusicRankingManager>.Instance?.Initialize();
+            try { Singleton<ScoreRankingManager>.Instance?.UpdateData(); }
+            catch (Exception ex) { SidecarRole.Warn($"ScoreRankingManager.UpdateData skipped: {ex.Message}"); }
         }
         return p;
     }
