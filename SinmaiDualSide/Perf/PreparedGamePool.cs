@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -20,11 +19,8 @@ namespace SinmaiDualSide.Perf;
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class PreparedGamePool
 {
-    private const double PoolFrameBudgetMs = 3.5;
-    private const double InSongFrameBudgetMs = 0.8;
     private const int MaxPoolItemsPerFrame = 48;
     private const int MaxInSongItemsPerFrame = 4;
-    private static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
 
     private sealed class Entry
     {
@@ -278,20 +274,17 @@ internal static class PreparedGamePool
 
     internal static void StepWarmup(bool inSong = false)
     {
-        var maxDelta = inSong ? 0.0145f : 0.018f;
-        if (Order.Count == 0 || _staging == null || Time.unscaledDeltaTime > maxDelta) return;
+        if (Order.Count == 0 || _staging == null || !FrameBudget.CanRunBackground()) return;
 
-        var budgetMs = inSong ? InSongFrameBudgetMs : PoolFrameBudgetMs;
         var maxItems = inSong ? MaxInSongItemsPerFrame : MaxPoolItemsPerFrame;
-        var start = Stopwatch.GetTimestamp();
         int made = 0, checkedCount = 0;
-        while (checkedCount < Order.Count && made < maxItems)
+        while (checkedCount < Order.Count && made < maxItems && FrameBudget.HasCpuBudget())
         {
             var entry = Order[_cursor++ % Order.Count];
             checkedCount++;
             if (entry.Prefab == null || entry.Ready.Count >= entry.TargetCount) continue;
             if (inSong && entry.IsHeavy) continue;
-            if (entry.IsHeavy && made > 0) break;
+            if (entry.IsHeavy && (made > 0 || !FrameBudget.TryConsumeHeavyOp())) continue;
 
             try
             {
@@ -308,8 +301,6 @@ internal static class PreparedGamePool
                 MelonLogger.Warning($"[DualSide] PreparedGamePool warmup failed for {entry.Prefab.name}: {ex.Message}");
                 entry.TargetCount = 0;
             }
-
-            if ((Stopwatch.GetTimestamp() - start) * MsPerTick >= budgetMs) break;
         }
     }
 

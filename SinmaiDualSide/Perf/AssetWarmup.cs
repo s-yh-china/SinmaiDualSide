@@ -37,7 +37,17 @@ internal static class AssetWarmup
             AccessTools.Method(typeof(MusicSelectChainList), nameof(MusicSelectChainList.AdvancedInitialize)),
             AccessTools.Method(typeof(ResultProcess), "OnStart", Type.EmptyTypes),
             AccessTools.Method(typeof(NextTrackProcess), "OnStart", Type.EmptyTypes),
-            AccessTools.Method(typeof(FadeProcess), "OnStart", Type.EmptyTypes)
+            AccessTools.Method(typeof(FadeProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(MapResultProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(PhotoEditProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(CollectionProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(GameOverProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(DataSaveProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(ContinueProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(UnlockProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(AdvertiseProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(RegionalSelectProcess), "OnStart", Type.EmptyTypes),
+            AccessTools.Method(typeof(EntryProcess), "OnStart", Type.EmptyTypes)
         };
         foreach (var m in targets)
             if (m != null) h.Patch(m, transpiler: trans);
@@ -92,21 +102,30 @@ internal static class AssetWarmup
         host.StartCoroutine(WarmRoutine());
     }
 
+    internal static bool TryGetCached<T>(string path, out T asset) where T : Object
+    {
+        if (!string.IsNullOrEmpty(path) && SingleCache.TryGetValue(typeof(T).FullName + "|" + path, out var cached))
+        {
+            if (cached != null) { asset = (T)cached; return true; }
+            SingleCache.Remove(typeof(T).FullName + "|" + path);
+        }
+        asset = null;
+        return false;
+    }
+
+    internal static void Pin<T>(string path, T asset) where T : Object
+    {
+        if (string.IsNullOrEmpty(path) || asset == null) return;
+        asset.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+        SingleCache[typeof(T).FullName + "|" + path] = asset;
+    }
+
     public static T Load<T>(string path) where T : Object
     {
         if (string.IsNullOrEmpty(path)) return null;
-        var key = typeof(T).FullName + "|" + path;
-        if (SingleCache.TryGetValue(key, out var cached))
-        {
-            if (cached != null) return (T)cached;
-            SingleCache.Remove(key);
-        }
+        if (TryGetCached<T>(path, out var cached)) return cached;
         var asset = Resources.Load<T>(path);
-        if (asset != null)
-        {
-            asset.hideFlags |= HideFlags.DontUnloadUnusedAsset;
-            SingleCache[key] = asset;
-        }
+        Pin(path, asset);
         return asset;
     }
 

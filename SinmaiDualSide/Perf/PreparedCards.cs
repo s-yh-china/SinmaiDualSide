@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -16,8 +15,6 @@ internal static class PreparedCards
 {
     private const int PerTemplateCap = 128;
     private const int MaxPerFrame = 12;
-    private const double FrameBudgetMs = 4.0;
-    private static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
 
     private static readonly Dictionary<int, Queue<ChainObject>> Slots = new();
     private static readonly Dictionary<string, Queue<ChainObject>> SlotsByName = new(StringComparer.Ordinal);
@@ -197,11 +194,11 @@ internal static class PreparedCards
 
     internal static void StepDualPool()
     {
-        if (!_enabled || DualTemplates.Count == 0 || _staging == null || Time.unscaledDeltaTime > 0.018f) return;
-        var start = Stopwatch.GetTimestamp();
+        if (!_enabled || DualTemplates.Count == 0 || _staging == null || !FrameBudget.CanRunBackground()) return;
         var made = 0;
         for (var n = 0; n < DualTemplates.Count * 2 && made < MaxPerFrame; n++)
         {
+            if (!FrameBudget.HasCpuBudget()) break;
             var tpl = DualTemplates[_dualTemplateCursor++ % DualTemplates.Count];
             if (tpl == null) continue;
             var id = tpl.GetInstanceID();
@@ -211,7 +208,6 @@ internal static class PreparedCards
             item.gameObject.SetActive(false);
             q.Enqueue(item);
             made++;
-            if ((Stopwatch.GetTimestamp() - start) * MsPerTick >= FrameBudgetMs) break;
         }
     }
 

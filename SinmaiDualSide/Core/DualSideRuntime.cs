@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -25,7 +24,6 @@ namespace SinmaiDualSide.Core;
 internal static class DualSideRuntime
 {
     private const int MaxRestarts = 3;
-    private static readonly double MsPerTick = 1000.0 / Stopwatch.Frequency;
 
     internal static bool Enabled { get; private set; }
     internal static bool Seeded { get; private set; }
@@ -39,7 +37,6 @@ internal static class DualSideRuntime
     private static Transform _left, _right, _hiddenA, _hiddenB, _cover;
     private static int _restarts;
     private static bool _failed, _ranBFirst;
-    private static long _frameStartTicks;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
@@ -133,7 +130,7 @@ internal static class DualSideRuntime
         var isUpdate = __originalMethod.Name == nameof(ProcessManager.Update);
         if (!b && isUpdate)
         {
-            _frameStartTicks = Stopwatch.GetTimestamp();
+            FrameBudget.BeginFrame();
             StallProbe.OnFrameBoundary();
             // When only 2P is playing a song, run 2P before 1P so 1P UI/page work never shifts 2P's NotesManager.UpdateTimer().
             if (Seeded && _flowB != null && InSong(1) && !InSong(0))
@@ -163,17 +160,18 @@ internal static class DualSideRuntime
             if (_failed) Restart();
         }
         Choice();
-        if (!InSong(0) && !InSong(1))
+        if (!FrameBudget.InSong)
         {
             if (!StagedStart.HasAnyActiveJob) MemoryPolicy.FlushPendingCleanup();
             DeferredDestroy.StepCleanup();
             PreparedCards.StepDualPool();
             PreparedGamePool.StepWarmup(inSong: false);
         }
-        else if ((Stopwatch.GetTimestamp() - _frameStartTicks) * MsPerTick < 4.0)
+        else if (FrameBudget.CanRunBackground())
         {
-            // Only top up note/particle pools after both sides finish judging and only on calm frames (<4ms spent).
-            PreparedGamePool.StepWarmup(inSong: true);
+            // Keep retired-monitor queue bounded during back-to-back songs, then top up note/particle pools on calm frames.
+            if (DeferredDestroy.ShouldDrainDuringSong) DeferredDestroy.StepCleanup();
+            else PreparedGamePool.StepWarmup(inSong: true);
         }
     }
 
@@ -376,6 +374,7 @@ internal static class DualSideRuntime
         PreparedGamePool.ReportStats();
         SongListCache.ReportStats();
         StagedStart.ReportStats();
+        FrameBudget.ReportStats();
         DeferredDestroy.Shutdown();
         AsyncCueSheet.Shutdown();
         Fold(false);

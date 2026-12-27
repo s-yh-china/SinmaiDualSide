@@ -41,10 +41,14 @@ internal static class SongListCache
         [typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool)]);
     private static readonly MethodInfo IsUnlockStrong = AccessTools.Method(typeof(NotesListManager), "IsUnlockStrong");
     private static readonly MethodInfo IsFavouriteMusic = AccessTools.Method(typeof(NotesListManager), "IsFavouriteMusic");
+    private static readonly MethodInfo IsRatingMethod = AccessTools.Method(typeof(NotesListManager), "IsRaging");
+    private static readonly MethodInfo IsAnyUserWarningStateMethod = AccessTools.Method(typeof(NotesListManager), "IsAnyUserWarningState");
     private static readonly MethodInfo AddVsGhost = AccessTools.Method(typeof(NotesListManager), "AddVsGhost");
     private static readonly MethodInfo AddMapGhost = AccessTools.Method(typeof(NotesListManager), "AddMapGhost");
     private static readonly MethodInfo AddBossGhost = AccessTools.Method(typeof(NotesListManager), "AddBossGhost");
     private static readonly MethodInfo AddReliefGhost = AccessTools.Method(typeof(NotesListManager), "AddReliefGhost");
+
+    private const int MaxIncrementalRefreshSongs = 64;
 
     private static FieldInfo[] _cachedFields;
     private static FieldInfo _connectListField, _favListField, _rateListField, _utage1PField, _utage2PField;
@@ -56,13 +60,14 @@ internal static class SongListCache
     [PerSide(Credit = true)] private static string _notesKey;
     [PerSide(Credit = true)] private static int _lastPlayedMusicId;
     [PerSide(Credit = true)] private static bool _notesDirty = true;
+    [PerSide(Credit = true)] private static HashSet<int>[] _trackedUserSets;
 
     [PerSide] private static string _listKey;
     [PerSide] private static object[] _listValues;
     [PerSide] private static Dictionary<string, SortEntry> _sortCache;
     [PerSide] private static Dictionary<string, List<MusicSelectProcess.CategoryData>> _medalCache;
 
-    private static int _listHits, _listMisses, _sortHits, _sortMisses, _medalHits, _medalMisses;
+    private static int _listHits, _listMisses, _sortHits, _sortMisses, _medalHits, _medalMisses, _notesIncrHits, _notesFullRebuilds;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
@@ -134,7 +139,8 @@ internal static class SongListCache
             try
             {
                 _notesDirty = false;
-                _notesKey = BuildUserSnapshot(side);
+                _notesKey = BuildBaseSnapshot(side);
+                _trackedUserSets = CaptureUserSets(side);
                 _lastPlayedMusicId = 0;
                 _listKey = null;
                 _listValues = null;
@@ -149,6 +155,7 @@ internal static class SongListCache
     {
         _notesDirty = true;
         _notesKey = null;
+        _trackedUserSets = null;
         _lastPlayedMusicId = 0;
         _listKey = null;
         _listValues = null;
@@ -162,6 +169,13 @@ internal static class SongListCache
         if (side is 0 or 1) _lastPlayedMusicId = GameManager.SelectMusicID[side];
     }
 
+    private static string BuildBaseSnapshot(int side)
+    {
+        var u = Singleton<UserDataManager>.Instance.GetUserData(side);
+        if (u is not { IsEntry: true }) return null;
+        return $"{u.Detail.UserID}:{GameManager.IsEventMode}:{GameManager.IsCourseMode}:{GameManager.IsFreedomMode}";
+    }
+
     private static string BuildUserSnapshot(int side)
     {
         var u = Singleton<UserDataManager>.Instance.GetUserData(side);
@@ -169,27 +183,111 @@ internal static class SongListCache
         return $"{u.Detail.UserID}:{u.MusicUnlockList.Count}:{u.MusicUnlockMasterList.Count}:{u.MusicUnlockReMasterList.Count}:{u.MusicUnlockStrongList.Count}:{u.NewFavoriteMusicList.Count}:{u.FavoriteItemMusicList.Count}:{GameManager.IsEventMode}:{GameManager.IsCourseMode}:{GameManager.IsFreedomMode}";
     }
 
+    private static List<int>[] GetUserSongLists(UserData u) =>
+    [
+        u.MusicUnlockList,
+        u.MusicUnlockMasterList,
+        u.MusicUnlockReMasterList,
+        u.MusicUnlockStrongList,
+        u.NewFavoriteMusicList,
+        u.FavoriteItemMusicList
+    ];
+
+    private static HashSet<int>[] CaptureUserSets(int side)
+    {
+        var u = Singleton<UserDataManager>.Instance.GetUserData(side);
+        if (u is not { IsEntry: true }) return null;
+        var lists = GetUserSongLists(u);
+        var sets = new HashSet<int>[lists.Length];
+        for (var i = 0; i < lists.Length; i++)
+            sets[i] = lists[i] != null ? [.. lists[i]] : [];
+        return sets;
+    }
+
+    private static bool TryCollectChangedSongs(int side, HashSet<int> dirtyIds)
+    {
+        var u = Singleton<UserDataManager>.Instance.GetUserData(side);
+        if (u is not { IsEntry: true } || _trackedUserSets == null) return false;
+        var lists = GetUserSongLists(u);
+        if (_trackedUserSets.Length != lists.Length) return false;
+
+        for (var i = 0; i < lists.Length; i++)
+        {
+            var prev = _trackedUserSets[i];
+            var cur = lists[i];
+            var isFav = i >= 4;
+            if (cur != null)
+            {
+                foreach (var id in cur)
+                {
+                    if (!prev.Contains(id))
+                    {
+                        AddDirty(id, isFav);
+                        if (dirtyIds.Count > MaxIncrementalRefreshSongs) return false;
+                    }
+                }
+            }
+            if (prev.Count != (cur?.Count ?? 0) || dirtyIds.Count > 0)
+            {
+                var curSet = cur != null ? new HashSet<int>(cur) : null;
+                foreach (var id in prev)
+                {
+                    if (curSet == null || !curSet.Contains(id))
+                    {
+                        AddDirty(id, isFav);
+                        if (dirtyIds.Count > MaxIncrementalRefreshSongs) return false;
+                    }
+                }
+            }
+        }
+        return true;
+
+        void AddDirty(int id, bool includePairedDx)
+        {
+            dirtyIds.Add(id);
+            if (includePairedDx && id is > 0 and < 100000)
+                dirtyIds.Add(id < 10000 ? id + 10000 : id - 10000);
+        }
+    }
+
     private static bool BeforeCreateScore(NotesListManager __instance)
     {
         if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1)) return true;
         var side = DualSideRuntime.Current;
         var dict = NotesListField.GetValue(__instance) as SortedDictionary<int, NotesWrapper>;
-        if (_notesDirty || dict == null || dict.Count == 0) return true;
-        var snap = BuildUserSnapshot(side);
-        if (snap == null || snap != _notesKey) return true;
-        if (_lastPlayedMusicId > 0 && dict.TryGetValue(_lastPlayedMusicId, out var wrapper))
+        if (_notesDirty || dict == null || dict.Count == 0) { _notesFullRebuilds++; return true; }
+        var baseSnap = BuildBaseSnapshot(side);
+        if (baseSnap == null || baseSnap != _notesKey) { _notesFullRebuilds++; return true; }
+
+        var dirtyIds = new HashSet<int>();
+        if (!TryCollectChangedSongs(side, dirtyIds)) { _notesFullRebuilds++; return true; }
+        if (_lastPlayedMusicId > 0)
         {
-            RefreshSingleSong(__instance, wrapper, _lastPlayedMusicId, side);
+            dirtyIds.Add(_lastPlayedMusicId);
             _lastPlayedMusicId = 0;
         }
+
+        if (dirtyIds.Count > 0)
+        {
+            foreach (var id in dirtyIds)
+            {
+                if (dict.TryGetValue(id, out var wrapper))
+                    RefreshSingleSong(__instance, wrapper, id, side);
+                if (_notesDirty) { _notesFullRebuilds++; return true; }
+            }
+            _trackedUserSets = CaptureUserSets(side);
+        }
+
+        _notesIncrHits++;
         return false;
     }
 
     private static void AfterCreateScore()
     {
-        var side = DualSideRuntime.Current;
+        var side = DualSideRuntime.Current is 0 or 1 ? DualSideRuntime.Current : 0;
         _notesDirty = false;
-        _notesKey = BuildUserSnapshot(side is 0 or 1 ? side : 0);
+        _notesKey = BuildBaseSnapshot(side);
+        _trackedUserSets = CaptureUserSets(side);
     }
 
     private static void RefreshSingleSong(NotesListManager mgr, NotesWrapper w, int musicId, int side)
@@ -198,33 +296,96 @@ internal static class SongListCache
         {
             var data = Singleton<DataManager>.Instance.GetMusic(musicId);
             if (data == null || w == null) return;
+            var ev = Singleton<EventManager>.Instance;
+            var isAllOpen = Singleton<MAI2System.SystemConfig>.Instance.config.IsAllOpen;
+            var isTournament = Singleton<SpecialRomManager>.Instance.IsTournamentMode();
             var isSpecial = w.SpecialUnlock;
+            var isUtage = musicId >= 100000;
+
             if (IsFavouriteMusic != null && w.IsFavouriteMusic != null && side < w.IsFavouriteMusic.Length)
                 w.IsFavouriteMusic[side] = (bool)IsFavouriteMusic.Invoke(mgr, [musicId, side]);
-            if (IsUnlockBase != null && w.IsUnlock != null && side < w.IsUnlock.Count)
-                w.IsUnlock[side] = (bool)IsUnlockBase.Invoke(mgr, [musicId, side, isSpecial, false]);
-            if (w.IsNeedUnlock != null && side < w.IsNeedUnlock.Length && w.IsNeedUnlock[side] != null)
+
+            var need = w.IsNeedUnlock != null && side < w.IsNeedUnlock.Length ? w.IsNeedUnlock[side] : null;
+            var rating = w.IsRating != null && side < w.IsRating.Length ? w.IsRating[side] : null;
+            var unlockBaseSelf = IsUnlockBase != null && (bool)IsUnlockBase.Invoke(mgr, [musicId, side, false, false]);
+            var unlockBaseAny = IsUnlockBase != null && ((bool)IsUnlockBase.Invoke(mgr, [musicId, 0, isSpecial, false]) || (bool)IsUnlockBase.Invoke(mgr, [musicId, 1, isSpecial, false]));
+
+            for (var diff = 0; diff < 6; diff++)
             {
-                var need = w.IsNeedUnlock[side];
-                if (IsUnlockMaster != null && need.Count > 3)
-                    need[3] = !(bool)IsUnlockMaster.Invoke(mgr, [musicId, side, isSpecial, true]);
-                if (IsUnlockReMaster != null && need.Count > 4)
-                    need[4] = !(bool)IsUnlockReMaster.Invoke(mgr, [musicId, side, data.subEventName.id, isSpecial, true]);
-                if (IsUnlockStrong != null && need.Count > 5)
-                    need[5] = !(bool)IsUnlockStrong.Invoke(mgr, [musicId, side]);
+                if (w.IsEnable == null || diff >= w.IsEnable.Count || !w.IsEnable[diff]) continue;
+                if (isUtage)
+                {
+                    if (diff == 5 && IsUnlockStrong != null)
+                    {
+                        var anyStrong = (bool)IsUnlockStrong.Invoke(mgr, [musicId, 0]) || (bool)IsUnlockStrong.Invoke(mgr, [musicId, 1]);
+                        if (w.IsUnlock != null && diff < w.IsUnlock.Count) w.IsUnlock[diff] = anyStrong;
+                        if (need != null && diff < need.Count) need[diff] = !(bool)IsUnlockStrong.Invoke(mgr, [musicId, side]);
+                    }
+                }
+                else
+                {
+                    switch (diff)
+                    {
+                        case 3:
+                            if (IsUnlockMaster != null)
+                            {
+                                var anyMaster = (bool)IsUnlockMaster.Invoke(mgr, [musicId, 0, isSpecial, true]) || (bool)IsUnlockMaster.Invoke(mgr, [musicId, 1, isSpecial, true]);
+                                if (w.IsUnlock != null && diff < w.IsUnlock.Count) w.IsUnlock[diff] = anyMaster;
+                                if (need != null && diff < need.Count)
+                                    need[diff] = !unlockBaseSelf && data.lockType != Manager.MaiStudio.MusicLockType.Unlock
+                                                 || !(bool)IsUnlockMaster.Invoke(mgr, [musicId, side, false, false]);
+                            }
+                            break;
+                        case 4:
+                            if (data.subLockType == Manager.MaiStudio.MusicLockType.Unlock
+                                && (ev.IsOpenEvent(data.subEventName.id) || isAllOpen || isTournament)
+                                && IsUnlockReMaster != null)
+                            {
+                                var anyRe = (bool)IsUnlockReMaster.Invoke(mgr, [musicId, 0, data.subEventName.id, isSpecial, true])
+                                            || (bool)IsUnlockReMaster.Invoke(mgr, [musicId, 1, data.subEventName.id, isSpecial, true]);
+                                if (w.IsUnlock != null && diff < w.IsUnlock.Count) w.IsUnlock[diff] = anyRe;
+                                if (need != null && diff < need.Count)
+                                    need[diff] = !unlockBaseSelf && data.lockType != Manager.MaiStudio.MusicLockType.Unlock
+                                                 || !(bool)IsUnlockReMaster.Invoke(mgr, [musicId, side, data.subEventName.id, false, false]);
+                            }
+                            break;
+                        case 5:
+                            break;
+                        default:
+                            if (data.lockType == Manager.MaiStudio.MusicLockType.Unlock || ev.IsOpenEvent(data.eventName2.id))
+                            {
+                                w.IsPlayable = true;
+                                if (w.IsUnlock != null && diff < w.IsUnlock.Count) w.IsUnlock[diff] = true;
+                                if (need != null && diff < need.Count) need[diff] = false;
+                            }
+                            else
+                            {
+                                if (w.IsUnlock != null && diff < w.IsUnlock.Count) w.IsUnlock[diff] = unlockBaseAny;
+                                if (need != null && diff < need.Count) need[diff] = !unlockBaseSelf;
+                                if (diff == 0) w.IsPlayable = unlockBaseAny;
+                            }
+                            break;
+                    }
+                }
+
+                if (IsRatingMethod != null && rating != null && diff < rating.Count)
+                    rating[diff] = (bool)IsRatingMethod.Invoke(mgr, [musicId, diff, side]);
             }
 
-            RefreshGhosts(w.VsGhost, AddVsGhost);
-            RefreshGhosts(w.MapGhost, AddMapGhost);
-            RefreshGhosts(w.BossGhost, AddBossGhost);
-            RefreshGhosts(w.ReliefGhost, AddReliefGhost);
+            if (IsAnyUserWarningStateMethod == null || !(bool)IsAnyUserWarningStateMethod.Invoke(mgr, null))
+            {
+                RefreshGhosts(w.VsGhost, AddVsGhost);
+                RefreshGhosts(w.MapGhost, AddMapGhost);
+                RefreshGhosts(w.BossGhost, AddBossGhost);
+                RefreshGhosts(w.ReliefGhost, AddReliefGhost);
+            }
             return;
 
             void RefreshGhosts(List<GhostMatchData>[] table, MethodInfo adder)
             {
                 if (table == null || side >= table.Length || table[side] == null || adder == null) return;
                 table[side].Clear();
-                for (var diff = 0; diff < 5; diff++) adder.Invoke(mgr, [table[side], musicId, diff, side]);
+                for (var diff = 0; diff < 6; diff++) adder.Invoke(mgr, [table[side], musicId, diff, side]);
             }
         }
         catch (Exception ex)
@@ -471,7 +632,7 @@ internal static class SongListCache
 
     internal static void ReportStats()
     {
-        if (_listHits == 0 && _listMisses == 0 && _sortHits == 0 && _sortMisses == 0 && _medalHits == 0 && _medalMisses == 0) return;
-        MelonLogger.Msg($"[DualSide] SongListCache stats: listHits={_listHits} listMisses={_listMisses} sortHits={_sortHits} sortMisses={_sortMisses} medalHits={_medalHits} medalMisses={_medalMisses}");
+        if (_listHits == 0 && _listMisses == 0 && _sortHits == 0 && _sortMisses == 0 && _medalHits == 0 && _medalMisses == 0 && _notesIncrHits == 0 && _notesFullRebuilds == 0) return;
+        MelonLogger.Msg($"[DualSide] SongListCache stats: notesIncr={_notesIncrHits} notesFull={_notesFullRebuilds} listHits={_listHits} listMisses={_listMisses} sortHits={_sortHits} sortMisses={_sortMisses} medalHits={_medalHits} medalMisses={_medalMisses}");
     }
 }

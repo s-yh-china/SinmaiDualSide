@@ -9,11 +9,14 @@ using Type = System.Type;
 
 namespace SinmaiDualSide.Perf;
 
-// Retires released monitor hierarchies off-screen while split and destroys them 1/frame on calm non-song frames.
+// Retires released monitor hierarchies off-screen while split and destroys them within FrameBudget limits.
 internal static class DeferredDestroy
 {
+    private const int InSongDrainThreshold = 24;
     private static readonly Queue<GameObject> Grave = new();
     private static int _deferredCount;
+
+    internal static bool ShouldDrainDuringSong => Grave.Count >= InSongDrainThreshold;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
@@ -24,7 +27,15 @@ internal static class DeferredDestroy
             typeof(TrackStartProcess),
             typeof(GameProcess),
             typeof(ResultProcess),
-            typeof(NextTrackProcess)
+            typeof(NextTrackProcess),
+            typeof(MapResultProcess),
+            typeof(PhotoEditProcess),
+            typeof(CollectionProcess),
+            typeof(GameOverProcess),
+            typeof(DataSaveProcess),
+            typeof(ContinueProcess),
+            typeof(UnlockProcess),
+            typeof(RegionalSelectProcess)
         })
         {
             var m = AccessTools.Method(type, "OnRelease", Type.EmptyTypes);
@@ -69,7 +80,7 @@ internal static class DeferredDestroy
 
     internal static void StepCleanup()
     {
-        if (Grave.Count == 0) return;
+        if (Grave.Count == 0 || !FrameBudget.TryConsumeHeavyOp()) return;
         var go = Grave.Dequeue();
         if (go != null) Object.Destroy(go);
     }
