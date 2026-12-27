@@ -5,6 +5,7 @@ using HarmonyLib;
 using MAI2.Util;
 using Manager;
 using Monitor;
+using Monitor.MusicSelect.ChainList;
 using Process;
 using Process.AdvertiseCommercial;
 using SinmaiDualSide.Sidecar;
@@ -26,6 +27,8 @@ internal static class SideChoice
 
     private static readonly FieldInfo Extra = Need("_extraSlotFlag"),
         SongSort = Need("_musicSortSetting"), PlayStatus = Need("_playStatusSetting"), Curtains = AccessTools.Field(typeof(FadeProcess), "fadeObject");
+    private static readonly FieldInfo MusicChainListField = AccessTools.Field(typeof(MusicSelectMonitor), "_musicChainList");
+    private static readonly FieldInfo CardCopyrightImageField = AccessTools.Field(typeof(MusicChainCardObejct), "_copyRightImage");
     private static readonly MethodInfo Category = AccessTools.Method(typeof(MusicSelectProcess), "GetSelectCategoryID") ?? throw new MissingMethodException("GetSelectCategoryID");
 
     private static readonly Plate[] Plates = new Plate[2];
@@ -35,10 +38,31 @@ internal static class SideChoice
 
     private static FieldInfo Need(string name) => AccessTools.Field(typeof(MusicSelectProcess), name) ?? throw new MissingFieldException(nameof(MusicSelectProcess), name);
 
-    internal static void Install(HarmonyLib.Harmony h) =>
-        h.Patch(AccessTools.DeclaredMethod(typeof(FadeProcess), nameof(FadeProcess.ProcessingProcess)), prefix: new HarmonyMethod(typeof(SideChoice), nameof(CurtainClosed)));
+    internal static void Install(HarmonyLib.Harmony h)
+    {
+        h.Patch(AccessTools.DeclaredMethod(typeof(FadeProcess), nameof(FadeProcess.ProcessingProcess)),
+            prefix: new HarmonyMethod(typeof(SideChoice), nameof(CurtainClosed)));
+        var setCopyright = AccessTools.Method(typeof(MusicChainCardObejct), nameof(MusicChainCardObejct.SetCopyright), [typeof(Texture2D)]);
+        if (setCopyright != null)
+            h.Patch(setCopyright, postfix: new HarmonyMethod(typeof(SideChoice), nameof(HideCopyrightUnderPlate)));
+    }
 
     internal static void Forget() { _sameCredit = false; _curtain = null; _behind = null; }
+
+    private static void HideCopyrightUnderPlate(MusicChainCardObejct __instance, RawImage ____copyRightImage)
+    {
+        if (__instance == null || ____copyRightImage == null) return;
+        var cardTransform = __instance.transform;
+        for (var i = 0; i < Plates.Length; i++)
+        {
+            var plate = Plates[i];
+            if (plate is not { IsPlateShown: true } || plate.MusicChainRoot == null) continue;
+            if (!cardTransform.IsChildOf(plate.MusicChainRoot)) continue;
+            var holder = ____copyRightImage.transform.parent;
+            if (holder != null && holder.gameObject.activeSelf) holder.gameObject.SetActive(false);
+            return;
+        }
+    }
 
     private static void CurtainClosed(FadeProcess __instance)
     {
@@ -290,6 +314,8 @@ internal static class SideChoice
         private static readonly Color32 TenSecondClockColor = new(255, 72, 72, 255);
 
         internal readonly MusicSelectMonitor Monitor;
+        internal readonly Transform MusicChainRoot;
+        internal bool IsPlateShown { get; private set; }
         private readonly GameObject _root, _clock;
         private readonly Image _face;
         private readonly Text _time;
@@ -300,6 +326,7 @@ internal static class SideChoice
         internal Plate(MusicSelectMonitor monitor)
         {
             Monitor = monitor;
+            MusicChainRoot = (MusicChainListField?.GetValue(monitor) as Component)?.transform;
             var main = monitor.transform.Find("Canvas/Main") ?? throw new MissingMemberException("MusicSelectMonitor Canvas/Main");
             _root = Child(main, "SinmaiDualSide.PlateRoot", Vector2.zero);
             var front = _root.AddComponent<Canvas>();
@@ -338,7 +365,11 @@ internal static class SideChoice
             return child;
         }
 
-        internal void Hide() { if (_root) _root.SetActive(false); }
+        internal void Hide()
+        {
+            SetPlateShown(false);
+            if (_root) _root.SetActive(false);
+        }
 
         internal void Show(Offer offer)
         {
@@ -348,6 +379,7 @@ internal static class SideChoice
             var showPlate = offer != Offer.None;
             if (!showPlate && !showClock) { _offer = Offer.None; Hide(); return; }
 
+            SetPlateShown(showPlate);
             _root.SetActive(true);
             _face.gameObject.SetActive(showPlate);
             if (showPlate)
@@ -375,6 +407,21 @@ internal static class SideChoice
             _second = second;
             _time.text = $"{second / 60}:{second % 60:00}";
             _time.color = totalSec <= 11.0 ? TenSecondClockColor : totalSec <= 60.0 ? OneMinuteClockColor : NormalClockColor;
+        }
+
+        private void SetPlateShown(bool shown)
+        {
+            if (IsPlateShown == shown) return;
+            IsPlateShown = shown;
+            if (MusicChainRoot == null || CardCopyrightImageField == null) return;
+            foreach (var card in MusicChainRoot.GetComponentsInChildren<MusicChainCardObejct>(true))
+            {
+                if (CardCopyrightImageField.GetValue(card) is not RawImage img) continue;
+                var holder = img.transform.parent;
+                if (holder == null) continue;
+                var want = !shown && img.texture != null;
+                if (holder.gameObject.activeSelf != want) holder.gameObject.SetActive(want);
+            }
         }
     }
 }
