@@ -13,7 +13,6 @@ internal static class SidecarRole
     private static bool _startVisible;
     private static int _port = 42920;
     private static int _hostPid = -1;
-    private static int _audioChannelsOverride;
     private static string _optionRootOverride;
     private static string _logPath;
 
@@ -21,7 +20,6 @@ internal static class SidecarRole
     internal static bool StartVisible { get { EnsureParsed(); return _startVisible; } }
     internal static int Port { get { EnsureParsed(); return _port; } }
     internal static int HostPid { get { EnsureParsed(); return _hostPid; } }
-    internal static int AudioChannelsOverride { get { EnsureParsed(); return _audioChannelsOverride; } }
     internal static string OptionRootOverride { get { EnsureParsed(); return _optionRootOverride; } }
 
     internal static void EnsureParsed()
@@ -47,11 +45,6 @@ internal static class SidecarRole
             else if (string.Equals(a, "--dual-option-root", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
             {
                 _optionRootOverride = args[++i];
-            }
-            else if (string.Equals(a, "--dual-audio-ch", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && int.TryParse(args[i + 1], out var ch))
-            {
-                _audioChannelsOverride = ch;
-                i++;
             }
         }
     }

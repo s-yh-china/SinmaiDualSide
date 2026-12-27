@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using HarmonyLib;
+using UnityEngine;
 
 namespace SinmaiDualSide.Sidecar;
 
@@ -39,6 +41,20 @@ internal static class SidecarWindow
     private const uint SwpAsyncWindowPos = 0x4000;
 
     private static IntPtr _cachedHwnd;
+
+    // Blocks third-party window/resolution mods inside Sidecar from switching fullscreen or resizing the right-half overlay.
+    internal static void InstallSidecarGuards(HarmonyLib.Harmony h)
+    {
+        var skip = new HarmonyMethod(typeof(SidecarWindow), nameof(SkipScreenChange));
+        foreach (var m in typeof(Screen).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+            if (m.Name == nameof(Screen.SetResolution)) h.Patch(m, prefix: skip);
+        var setFs = AccessTools.PropertySetter(typeof(Screen), nameof(Screen.fullScreen));
+        if (setFs != null) h.Patch(setFs, prefix: skip);
+        var setFsMode = AccessTools.PropertySetter(typeof(Screen), nameof(Screen.fullScreenMode));
+        if (setFsMode != null) h.Patch(setFsMode, prefix: skip);
+    }
+
+    private static bool SkipScreenChange() => false;
 
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);

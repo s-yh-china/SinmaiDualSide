@@ -71,7 +71,6 @@ internal static class DualProcessHost
 
             var baseArg = baseDir.IndexOf(' ') >= 0 ? $"\"--melonloader.basedir={baseDir}\"" : $"--melonloader.basedir={baseDir}";
             var args = $"-screen-fullscreen 0 -popupwindow -screen-width {sideW} -screen-height {sideH} -silent-crashes --melonloader.hideconsole --melonloader.disablestartscreen {baseArg} --dual-sidecar --dual-port {SidecarRole.Port} --dual-host-pid {System.Diagnostics.Process.GetCurrentProcess().Id}";
-            if (SidecarAmDaemonStub.ActualAudioChannels > 0) args += $" --dual-audio-ch {SidecarAmDaemonStub.ActualAudioChannels}";
             if (!string.IsNullOrEmpty(optRoot)) args += $" --dual-option-root \"{optRoot}\"";
             if (SidecarRole.StartVisible) args += " --dual-visible";
 
@@ -372,102 +371,97 @@ internal static class DualProcessHost
         foreach (var sub in new[] { "Dependencies", "Managed", "net35", "net6" })
             EnsureJunction(Path.Combine(mlDir, sub), Path.Combine(pkgRoot, "MelonLoader", sub));
 
-        SyncWhitelistedModsAndPlugins(pkgRoot, baseDir);
+        SyncSidecarModsAndPlugins(pkgRoot, baseDir);
         return baseDir;
     }
 
-    private static void SyncWhitelistedModsAndPlugins(string pkgRoot, string baseDir)
+    // Stages all Host Mods/Plugins into SidecarBase so visual/content mods stay synchronized between 1P and 2P,
+    // excluding only assemblies that explicitly declare [assembly: DualSideSupport(SidecarSupportMode.HostOnly)].
+    private static void SyncSidecarModsAndPlugins(string pkgRoot, string baseDir)
     {
         var hostModsDir = Path.GetFullPath(Path.Combine(pkgRoot, "Mods"));
         var hostPluginsDir = Path.GetFullPath(Path.Combine(pkgRoot, "Plugins"));
         var sidecarModsDir = Path.Combine(baseDir, "Mods");
         var sidecarPluginsDir = Path.Combine(baseDir, "Plugins");
 
-        var allowedMods = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var allowedPlugins = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
+        var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var selfAsm = typeof(SinmaiDualSideMod).Assembly;
-        if (!string.IsNullOrEmpty(selfAsm.Location) && TryGetRelativePath(hostModsDir, selfAsm.Location, out var selfRel))
-            allowedMods[selfRel] = Path.GetFullPath(selfAsm.Location);
-
         foreach (var ma in MelonAssembly.LoadedAssemblies)
         {
             if (ma?.Assembly == null || string.IsNullOrEmpty(ma.Location) || ma.Assembly == selfAsm) continue;
             var fullLoc = Path.GetFullPath(ma.Location);
-            Dictionary<string, string> targetMap = null;
-            string rel = null;
-            if (TryGetRelativePath(hostModsDir, fullLoc, out rel)) targetMap = allowedMods;
-            else if (TryGetRelativePath(hostPluginsDir, fullLoc, out rel)) targetMap = allowedPlugins;
-            if (targetMap == null || string.IsNullOrEmpty(rel)) continue;
-
             var support = ma.Assembly.GetCustomAttribute<DualSideSupportAttribute>();
-            if (support is { Mode: SidecarSupportMode.HostAndSidecar })
+            if (support is { Mode: SidecarSupportMode.HostOnly })
             {
-                targetMap[rel] = fullLoc;
-                MelonLogger.Msg($"[DualSide] Sidecar whitelist ALLOW: {rel} (HostAndSidecar)");
+                excluded.Add(fullLoc);
+                MelonLogger.Msg($"[DualSide] Sidecar skipping HostOnly mod: {Path.GetFileName(fullLoc)}");
             }
-            else if (support != null)
+            else if (support is { Mode: SidecarSupportMode.HostAndSidecar })
             {
-                MelonLogger.Msg($"[DualSide] Sidecar whitelist SKIP: {rel} (declared HostOnly)");
-            }
-            else
-            {
-                MelonLogger.Msg($"[DualSide] Sidecar whitelist SKIP: {rel} (no [DualSideSupport])");
+                MelonLogger.Msg($"[DualSide] Sidecar-aware mod detected: {Path.GetFileName(fullLoc)} (HostAndSidecar)");
             }
         }
 
-        SyncDirectoryFiles(sidecarModsDir, allowedMods);
-        SyncDirectoryFiles(sidecarPluginsDir, allowedPlugins);
+        SyncFolderExceptExcluded(hostModsDir, sidecarModsDir, excluded);
+        SyncFolderExceptExcluded(hostPluginsDir, sidecarPluginsDir, excluded);
     }
 
-    private static void SyncDirectoryFiles(string targetDir, Dictionary<string, string> allowedRelToSrc)
+    private static void SyncFolderExceptExcluded(string srcDir, string dstDir, HashSet<string> excludedFiles)
     {
-        if (!EnsureRealDirectory(targetDir)) return;
+        if (!EnsureRealDirectory(dstDir)) return;
+        if (!Directory.Exists(srcDir)) return;
 
-        var expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var rel in allowedRelToSrc.Keys)
-            expected.Add(Path.GetFullPath(Path.Combine(targetDir, rel)));
-
-        foreach (var existing in Directory.GetFiles(targetDir, "*", SearchOption.AllDirectories))
+        // Junction subdirectories (e.g. Mods/CreatorMode) so companion asset folders stay shared.
+        var expectedSubDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sub in Directory.GetDirectories(srcDir))
         {
-            var full = Path.GetFullPath(existing);
-            if (!expected.Contains(full))
-            {
-                try { File.Delete(full); }
-                catch (Exception ex) { MelonLogger.Warning($"[DualSide] Failed to clean stale sidecar file {full}: {ex.Message}"); }
-            }
+            var name = Path.GetFileName(sub);
+            var dstSub = Path.Combine(dstDir, name);
+            expectedSubDirs.Add(Path.GetFullPath(dstSub));
+            EnsureJunction(dstSub, sub);
         }
 
-        foreach (var dir in Directory.GetDirectories(targetDir, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length))
+        // Remove stale subdirectories/junctions no longer present in srcDir.
+        foreach (var existingSub in Directory.GetDirectories(dstDir))
         {
+            if (expectedSubDirs.Contains(Path.GetFullPath(existingSub))) continue;
             try
             {
-                if (!Directory.EnumerateFileSystemEntries(dir).Any())
-                    Directory.Delete(dir, recursive: false);
+                if (!SidecarWindow.TryRemoveEmptyOrJunctionDir(existingSub))
+                    Directory.Delete(existingSub, recursive: true);
             }
             catch { /* ignore */ }
         }
 
-        foreach (var kv in allowedRelToSrc)
+        var expectedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var srcFile in Directory.GetFiles(srcDir))
         {
-            var dst = Path.Combine(targetDir, kv.Key);
-            var parent = Path.GetDirectoryName(dst);
-            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+            var fullSrc = Path.GetFullPath(srcFile);
+            if (excludedFiles.Contains(fullSrc)) continue;
+            var dstFile = Path.Combine(dstDir, Path.GetFileName(srcFile));
+            expectedFiles.Add(Path.GetFullPath(dstFile));
             try
             {
-                var srcInfo = new FileInfo(kv.Value);
-                if (File.Exists(dst))
+                var srcInfo = new FileInfo(fullSrc);
+                if (File.Exists(dstFile))
                 {
-                    var dstInfo = new FileInfo(dst);
+                    var dstInfo = new FileInfo(dstFile);
                     if (dstInfo.Length == srcInfo.Length && dstInfo.LastWriteTimeUtc == srcInfo.LastWriteTimeUtc)
                         continue;
                 }
-                File.Copy(kv.Value, dst, overwrite: true);
+                File.Copy(fullSrc, dstFile, overwrite: true);
             }
             catch (Exception ex)
             {
-                MelonLogger.Warning($"[DualSide] Failed to stage sidecar file {kv.Key}: {ex.Message}");
+                MelonLogger.Warning($"[DualSide] Failed to stage sidecar file {Path.GetFileName(srcFile)}: {ex.Message}");
             }
+        }
+
+        foreach (var existingFile in Directory.GetFiles(dstDir))
+        {
+            if (expectedFiles.Contains(Path.GetFullPath(existingFile))) continue;
+            try { File.Delete(existingFile); }
+            catch (Exception ex) { MelonLogger.Warning($"[DualSide] Failed to clean stale sidecar file {existingFile}: {ex.Message}"); }
         }
     }
 
@@ -500,16 +494,6 @@ internal static class DualProcessHost
             MelonLogger.Error($"[DualSide] EnsureRealDirectory failed for {dir}: {ex.Message}");
             return false;
         }
-    }
-
-    private static bool TryGetRelativePath(string rootDir, string filePath, out string relativePath)
-    {
-        relativePath = null;
-        var normRoot = rootDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        var normFile = Path.GetFullPath(filePath);
-        if (!normFile.StartsWith(normRoot, StringComparison.OrdinalIgnoreCase)) return false;
-        relativePath = normFile.Substring(normRoot.Length);
-        return relativePath.Length > 0;
     }
 
     private static void EnsureJunction(string linkPath, string targetPath)

@@ -21,21 +21,22 @@
 
 1. 下载 Release 中的产物或 [自行构建](#自行构建)。
 2. 将 `SinmaiDualSide.dll` 放到游戏根目录的 `Mods` 文件夹。
+3. 使用 AquaMai 或其他第三方 Mod 时，请先阅读 [外部 Mod 兼容性说明](COMPATIBILITY.md) 关闭会冲突的功能项。
 
-## 给其他 Mod 的显式接入与 Sidecar 白名单
+## 给其他 Mod 的显式依赖 API
 
-由于主从双进程架构具有强隔离特性，**Sidecar 进程默认采用白名单准入**：Host 启动 Sidecar 时，只有显式引用 `SinmaiDualSide.dll` 并声明了 `[assembly: DualSideSupport(SidecarSupportMode.HostAndSidecar)]` 的 Mod / Plugin 才会被放入 Sidecar 加载；未声明或声明为 `HostOnly` 的 Mod 仅在 Host 进程运行，不会在 Sidecar 中加载，防止端口、HID/串口、窗口或 AMDaemon 冲突。
+为保证左右屏视觉、资源与曲目配置一致，Sidecar 默认会同步加载宿主 `Mods/` 与 `Plugins/` 下的全部 Mod，仅自动跳过显式声明了 `[assembly: DualSideSupport(SidecarSupportMode.HostOnly)]` 的程序集。
 
-### 1. 声明依赖与兼容模式
+对于涉及硬件 IO、固定端口、窗口接管或局内自定义状态的 Mod，建议显式引用 `SinmaiDualSide.dll`（`Private=false`）接入强类型 `DualSideApi`：
 
-项目引用 `SinmaiDualSide.dll`（`Private=false`），并在程序集上添加：
+### 1. 声明依赖与双进程模式
 
 ```csharp
 using MelonLoader;
 using SinmaiDualSide;
 
 [assembly: MelonOptionalDependencies("SinmaiDualSide")]
-[assembly: DualSideSupport(SidecarSupportMode.HostAndSidecar)] // 或 SidecarSupportMode.HostOnly
+[assembly: DualSideSupport(SidecarSupportMode.HostAndSidecar)] // 若仅需在 Host 运行则改为 HostOnly
 ```
 
 ### 2. 查询角色、席位归属与对端状态
@@ -80,6 +81,8 @@ DualSideApi.RegisterSeatState(
 DualSideApi.RegisterMessageHandler("YourMod.Sync", bytes => HandleSync(bytes));
 DualSideApi.SendToPeer("YourMod.Sync", payloadBytes);
 ```
+
+更多与 AquaMai 等第三方 Mod 的兼容细节见 [COMPATIBILITY.md](COMPATIBILITY.md)。
 
 ## 自行构建
 

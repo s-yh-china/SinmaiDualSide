@@ -41,7 +41,6 @@ internal static class SidecarAmDaemonStub
     }
 
     internal static AuthSnapshot AuthState { get; } = new();
-    internal static int ActualAudioChannels { get; private set; }
 
     private static readonly bool[] SeqPlaying = new bool[2];
     private static bool _seqTest;
@@ -71,8 +70,9 @@ internal static class SidecarAmDaemonStub
 
     internal static void InstallSharedAudioPatch(HarmonyLib.Harmony h)
     {
-        var m = AccessTools.Method(typeof(WasapiExclusive), nameof(WasapiExclusive.Intialize), Type.EmptyTypes);
-        if (m != null) h.Patch(m, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(ForceSharedWasapi)));
+        var m = AccessTools.Method(typeof(CriAtomUserExtension), nameof(CriAtomUserExtension.SetAudioClientShareMode),
+            [typeof(CriAtomUserExtension.AudioClientShareMode)]);
+        if (m != null) h.Patch(m, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(ForceSharedShareMode)));
     }
 
     internal static void Install(HarmonyLib.Harmony h)
@@ -265,31 +265,13 @@ internal static class SidecarAmDaemonStub
         AuthState.OptionMountRootPath = Directory.Exists(optDir) ? optDir : pkgRoot;
     }
 
-    private static bool ForceSharedWasapi()
+    private static void ForceSharedShareMode(ref CriAtomUserExtension.AudioClientShareMode mode)
     {
-        var fmt = default(CriAtomUserExtension.WaveFormatExtensible);
-        fmt.Format = default(CriAtomUserExtension.WaveFormatEx);
-        fmt.Format.wFormatTag = 65534;
-        fmt.Format.nSamplesPerSec = 48000u;
-        fmt.Format.wBitsPerSample = 32;
-        fmt.Format.cbSize = 22;
-        fmt.Samples.wValidBitsPerSample = 24;
-        fmt.SubFormat = new Guid("00000001-0000-0010-8000-00aa00389b71");
-
-        var is8Ch = SidecarRole.IsSidecar && SidecarRole.AudioChannelsOverride > 0
-            ? SidecarRole.AudioChannelsOverride >= 8
-            : MAI2.Util.Singleton<SystemConfig>.Instance.config.Is8Ch;
-        ActualAudioChannels = is8Ch ? 8 : 2;
-        fmt.Format.nChannels = (ushort)ActualAudioChannels;
-        fmt.dwChannelMask = is8Ch ? 1599u : 3u;
-        fmt.Format.nBlockAlign = (ushort)(fmt.Format.wBitsPerSample / 8 * fmt.Format.nChannels);
-        fmt.Format.nAvgBytesPerSec = fmt.Format.nSamplesPerSec * fmt.Format.nBlockAlign;
-
-        CriAtomUserExtension.SetAudioClientShareMode(CriAtomUserExtension.AudioClientShareMode.Shared);
-        CriAtomUserExtension.SetAudioBufferTime(160000uL);
-        CriAtomUserExtension.SetAudioClientFormat(ref fmt);
-        SidecarRole.Log($"WasapiExclusive forced Shared (channels={fmt.Format.nChannels})");
-        return false;
+        if (mode != CriAtomUserExtension.AudioClientShareMode.Shared)
+        {
+            mode = CriAtomUserExtension.AudioClientShareMode.Shared;
+            SidecarRole.Log("AudioClientShareMode forced to Shared");
+        }
     }
 
     private static SerialId MakeSerialId(string full)

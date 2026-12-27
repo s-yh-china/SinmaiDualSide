@@ -65,7 +65,6 @@ internal static class SideSnapshot
         internal int CreditNow, CreditRemain, CoinToCredit;
         internal bool CreditFreePlay;
         internal OperationData OperationData;
-        internal bool PlaintextNet;
         internal int HostX, HostY, HostW, HostH;
     }
 
@@ -143,7 +142,6 @@ internal static class SideSnapshot
             CoinToCredit = SafeRead(() => am?.Credit?.CoinToCredit ?? 1, 1),
             CreditFreePlay = SafeRead(() => am?.Credit?.IsFreePlay() ?? false, false),
             OperationData = op != null ? OpDataField?.GetValue(op) as OperationData : null,
-            PlaintextNet = SidecarCompatFixes.DetectHostPlaintextNet(),
             HostX = hostX, HostY = hostY, HostW = hostW, HostH = hostH
         };
         return ObjectGraphCodec.Serialize(payload);
@@ -173,7 +171,6 @@ internal static class SideSnapshot
         a.CreditRemain = p.CreditRemain;
         a.CoinToCredit = p.CoinToCredit;
         a.CreditFreePlay = p.CreditFreePlay;
-        if (p.PlaintextNet) SidecarCompatFixes.ApplyPlaintextNetCompat();
 
         var op = Singleton<OperationManager>.Instance;
         if (op != null)
