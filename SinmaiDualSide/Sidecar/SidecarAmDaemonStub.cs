@@ -62,12 +62,16 @@ internal static class SidecarAmDaemonStub
     private static readonly PropertyInfo AmLanProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.IsLanAvailable));
     private static readonly MethodInfo AmSetNextState = AccessTools.Method(typeof(AmManager), "setNextState", [typeof(AmManager.EState)]);
 
+    private static readonly FieldInfo JvsSwitchPlayerNo = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_playerNo");
+    private static readonly FieldInfo JvsSwitchInputId = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_inputId");
     private static readonly FieldInfo JvsSwitchSubKey = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_subKey");
+    private static readonly FieldInfo JvsSwitchInvert = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_invert");
     private static readonly FieldInfo JvsSwitchOld2 = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isStateOnOld2");
     private static readonly FieldInfo JvsSwitchOld = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isStateOnOld");
     private static readonly FieldInfo JvsSwitchOn = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isStateOn");
     private static readonly FieldInfo JvsSwitchTrigOn = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isTriggerOn");
     private static readonly FieldInfo JvsSwitchTrigOff = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isTriggerOff");
+    private static readonly FieldInfo TouchMonitorIndexField = AccessTools.Field(typeof(NewTouchPanel), "_monitorIndex");
 
     internal static void InstallSharedAudioPatch(HarmonyLib.Harmony h)
     {
@@ -209,15 +213,21 @@ internal static class SidecarAmDaemonStub
         PatchNoOp(h, typeof(OperationManager), nameof(OperationManager.Execute));
         PatchNoOp(h, typeof(OperationManager), nameof(OperationManager.Terminate));
 
-        // IO.Jvs nested types (skip AMDaemon.Input / Output / UsbIO P/Invoke)
+        // IO.Jvs nested types (skip AMDaemon.Input / Output / UsbIO P/Invoke, but keep JvsSwitch metadata and run Execute at Priority.Last so external HID mods take precedence)
         var jvsSwitch = typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic);
         if (jvsSwitch != null)
         {
             var ctor = jvsSwitch.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).FirstOrDefault();
             if (ctor != null) h.Patch(ctor, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(OnJvsSwitchCtor)));
             var exec = AccessTools.Method(jvsSwitch, "Execute", Type.EmptyTypes);
-            if (exec != null) h.Patch(exec, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(OnJvsSwitchExecute)));
+            if (exec != null) h.Patch(exec, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(OnJvsSwitchExecute)) { priority = Priority.Last });
         }
+
+        // Prevent NewTouchPanel from opening Host's COM serial ports if no external HID touch mod overrides it.
+        var touchStart = AccessTools.Method(typeof(NewTouchPanel), "Start", Type.EmptyTypes);
+        if (touchStart != null) h.Patch(touchStart, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(SkipVoid)) { priority = Priority.Last });
+        var touchExec = AccessTools.Method(typeof(NewTouchPanel), nameof(NewTouchPanel.Execute), Type.EmptyTypes);
+        if (touchExec != null) h.Patch(touchExec, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(SkipVoid)) { priority = Priority.Last });
         var jvsOut = typeof(IoJvs).GetNestedType("JvsOutput", BindingFlags.NonPublic);
         if (jvsOut != null)
         {
@@ -307,19 +317,35 @@ internal static class SidecarAmDaemonStub
         AmDelProp?.SetValue(__instance, new Delivery(), null);
         AmLanProp?.SetValue(__instance, true, null);
         var panels = new NewTouchPanel[2];
-        for (var i = 0; i < 2; i++) panels[i] = new NewTouchPanel();
+        for (var i = 0; i < 2; i++)
+        {
+            panels[i] = new NewTouchPanel();
+            TouchMonitorIndexField?.SetValue(panels[i], (uint)i);
+        }
         AmTouchProp?.SetValue(__instance, panels, null);
+        panels[1].Initialize(1u);
         AmIsReadyProp?.SetValue(__instance, true, null);
         AmSetNextState?.Invoke(__instance, [AmManager.EState.Run]);
         SidecarRole.Log("AmManager ready (stubbed without AMDaemon)");
         return false;
     }
 
-    private static bool OnAmManagerRun() => false;
-
-    private static bool OnJvsSwitchCtor(object __instance, KeyCode __2)
+    private static bool OnAmManagerRun(AmManager __instance)
     {
+        if (SidecarSession.IsSessionActive)
+        {
+            var panels = __instance?.NewTouchPanel;
+            if (panels is { Length: > 1 }) panels[1]?.Execute();
+        }
+        return false;
+    }
+
+    private static bool OnJvsSwitchCtor(object __instance, int __0, string __1, KeyCode __2, bool __3)
+    {
+        JvsSwitchPlayerNo?.SetValue(__instance, __0);
+        JvsSwitchInputId?.SetValue(__instance, __1 != null ? new InputId(__1) : null);
         JvsSwitchSubKey?.SetValue(__instance, __2);
+        JvsSwitchInvert?.SetValue(__instance, __3);
         return false;
     }
 

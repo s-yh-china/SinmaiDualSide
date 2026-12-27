@@ -24,6 +24,7 @@ internal static class FreedomForTwo
         Patch(typeof(GenericProcess), nameof(GenericProcess.SetVisibleTimer), nameof(TimerForBoth), args: [typeof(int), typeof(bool)]);
         Patch(typeof(GameManager), nameof(GameManager.UpdateGameTimer), nameof(Counting), nameof(AfterUpdateGameTimer));
         Patch(typeof(NextTrackProcess), nameof(NextTrackProcess.ProcessingProcess), nameof(BeforeTimeUp), nameof(TimeUpForBoth));
+        Patch(typeof(PleaseWaitProcess), nameof(PleaseWaitProcess.OnUpdate), nameof(SkipSidecarPleaseWaitUpdate));
         Patch(typeof(PleaseWaitProcess), "FreedomModeAimeReaderUpdate", nameof(CardEndsIt));
         return;
 
@@ -72,6 +73,8 @@ internal static class FreedomForTwo
         if (!__state && ___isAddAnim && Next(__instance) == NextTrackProcess.NextTrackMode.FreedomTimeup && Two)
             Tracks(__instance)[1].PlayAnimIn();
     }
+
+    private static bool SkipSidecarPleaseWaitUpdate() => !SidecarRole.IsSidecar;
 
     private static bool CardEndsIt() => !DualProcessHost.IsSplit && !SidecarRole.IsSidecar;
 }
