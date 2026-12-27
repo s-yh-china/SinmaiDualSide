@@ -71,6 +71,7 @@ internal static class SidecarAmDaemonStub
     private static readonly FieldInfo JvsSwitchOn = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isStateOn");
     private static readonly FieldInfo JvsSwitchTrigOn = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isTriggerOn");
     private static readonly FieldInfo JvsSwitchTrigOff = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isTriggerOff");
+    private static readonly FieldInfo InputIdValueField = AccessTools.Field(typeof(InputId), "<Value>k__BackingField");
     private static readonly FieldInfo TouchMonitorIndexField = AccessTools.Field(typeof(NewTouchPanel), "_monitorIndex");
 
     internal static void InstallSharedAudioPatch(HarmonyLib.Harmony h)
@@ -340,17 +341,26 @@ internal static class SidecarAmDaemonStub
         return false;
     }
 
+    private static InputId MakeInputId(string value)
+    {
+        if (value == null) return null;
+        var boxed = FormatterServices.GetUninitializedObject(typeof(InputId));
+        InputIdValueField?.SetValue(boxed, value);
+        return (InputId)boxed;
+    }
+
     private static bool OnJvsSwitchCtor(object __instance, int __0, string __1, KeyCode __2, bool __3)
     {
         JvsSwitchPlayerNo?.SetValue(__instance, __0);
-        JvsSwitchInputId?.SetValue(__instance, __1 != null ? new InputId(__1) : null);
+        JvsSwitchInputId?.SetValue(__instance, MakeInputId(__1));
         JvsSwitchSubKey?.SetValue(__instance, __2);
         JvsSwitchInvert?.SetValue(__instance, __3);
         return false;
     }
 
-    private static bool OnJvsSwitchExecute(object __instance)
+    private static bool OnJvsSwitchExecute(object __instance, bool __runOriginal)
     {
+        if (!__runOriginal) return false;
         var old = (bool)(JvsSwitchOn?.GetValue(__instance) ?? false);
         var old2 = (bool)(JvsSwitchOld?.GetValue(__instance) ?? false);
         JvsSwitchOld2?.SetValue(__instance, old2);
