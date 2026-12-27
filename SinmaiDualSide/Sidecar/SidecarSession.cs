@@ -73,9 +73,13 @@ internal static class SidecarSession
         // Mute Left speaker/headphone channels in Sidecar so 2P audio never bleeds into 1P side.
         h.Patch(AccessTools.Method(typeof(SoundCtrl), "Play", [typeof(SoundCtrl.PlaySetting)]),
             prefix: new HarmonyMethod(typeof(SidecarSession), nameof(OnSoundPlay)));
-        h.Patch(AccessTools.Method(typeof(SoundManager), nameof(SoundManager.Play),
-                [typeof(SoundManager.AcbID), typeof(SoundManager.PlayerID), typeof(int), typeof(int), typeof(bool), typeof(int), typeof(float)]),
+        h.Patch(AccessTools.Method(typeof(SoundCtrl), "SetHeadPhoneVolume"),
+            prefix: new HarmonyMethod(typeof(SidecarSession), nameof(OnlyRightHeadphone)));
+        h.Patch(AccessTools.Method(typeof(SoundManager), nameof(SoundManager.Play)),
             prefix: new HarmonyMethod(typeof(SidecarSession), nameof(OnSoundManagerPlay)));
+        foreach (var name in new[] { nameof(SoundManager.PlayBGM), nameof(SoundManager.StopBGM), nameof(SoundManager.SetVoiceCue), nameof(SoundManager.SetPartnerVoiceCue) })
+            h.Patch(AccessTools.Method(typeof(SoundManager), name),
+                prefix: new HarmonyMethod(typeof(SidecarSession), nameof(OnSoundTarget)));
 
         // Block 1P LED writes and webcam inside Sidecar (prevent 3102 camera stall/error).
         foreach (var name in new[]
@@ -353,6 +357,13 @@ internal static class SidecarSession
             var ctrl = Singleton<SoundCtrl>.Instance;
             var players = (IDictionary)AccessTools.Field(typeof(SoundCtrl), "_players")?.GetValue(ctrl);
             if (players == null) return;
+            const int music = (int)SoundManager.PlayerID.Music;
+            if (players.Contains(music))
+            {
+                var musicObj = players[music];
+                var targetEnum = AccessTools.Field(musicObj.GetType(), "TargetID").FieldType;
+                AccessTools.Method(musicObj.GetType(), "SetTarget")?.Invoke(musicObj, [Enum.Parse(targetEnum, "Right")]);
+            }
             foreach (DictionaryEntry de in players)
             {
                 var id = (int)de.Key;
@@ -363,20 +374,28 @@ internal static class SidecarSession
         catch (Exception ex) { SidecarRole.Warn($"ConfigureRightOnlyAudio failed: {ex.Message}"); }
     }
 
-    private static bool OnSoundManagerPlay(ref int target)
+    private static bool OnSoundManagerPlay(SoundManager.PlayerID playerID, ref int target)
     {
-        switch (target)
-        {
-            case 0: return false;
-            case 2: target = 1; break;
-        }
-        return true;
+        if (target == 2) target = 1;
+        if (target == 0) return false;
+        return playerID < SoundManager.PlayerID.Sound_Sepalate_Left || playerID >= SoundManager.PlayerID.Sound_Sepalate_Right;
     }
 
-    private static void OnSoundPlay(SoundCtrl __instance, SoundCtrl.PlaySetting setting)
+    private static bool OnSoundTarget(ref int target)
     {
+        if (target == 2) target = 1;
+        return target == 1;
+    }
+
+    private static bool OnlyRightHeadphone(int targerID) => targerID == 1;
+
+    private static bool OnSoundPlay(SoundCtrl __instance, SoundCtrl.PlaySetting setting)
+    {
+        if (setting.SpekerTarget == 0) return false;
+        if (setting.SpekerTarget == 2) setting.SpekerTarget = 1;
         __instance.SetAisac(setting.PlayerID, SpeakerLeft, 0f);
         __instance.SetAisac(setting.PlayerID, HeadphoneLeft, 0f);
+        return true;
     }
 
     private static void FixSubMonitorClipX(ref float minX, ref float maxX)

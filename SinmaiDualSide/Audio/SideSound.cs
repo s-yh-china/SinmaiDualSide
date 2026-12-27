@@ -83,11 +83,14 @@ internal static class SideSound
 
     private static bool OwnHeadphone(int targerID) => !_mutedRight || targerID == 0;
 
-    private static void OnCtrlPlay(SoundCtrl __instance, SoundCtrl.PlaySetting setting)
+    private static bool OnCtrlPlay(SoundCtrl __instance, SoundCtrl.PlaySetting setting)
     {
-        if (!_mutedRight) return;
+        if (!_mutedRight) return true;
+        if (setting.SpekerTarget == 1) return false;
+        if (setting.SpekerTarget == 2) setting.SpekerTarget = 0;
         __instance.SetAisac(setting.PlayerID, SpeakerRight, 0f);
         __instance.SetAisac(setting.PlayerID, HeadphoneRight, 0f);
+        return true;
     }
 
     private static void KeepMaster(float ____masterVolume) => _master = ____masterVolume;
