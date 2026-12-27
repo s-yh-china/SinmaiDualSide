@@ -56,7 +56,7 @@ internal static class SideChoice
         for (var i = 0; i < Plates.Length; i++)
         {
             var plate = Plates[i];
-            if (plate is not { IsPlateShown: true } || plate.MusicChainRoot == null) continue;
+            if (plate is not { SuppressCopyright: true } || plate.MusicChainRoot == null) continue;
             if (!cardTransform.IsChildOf(plate.MusicChainRoot)) continue;
             var holder = ____copyRightImage.transform.parent;
             if (holder != null && holder.gameObject.activeSelf) holder.gameObject.SetActive(false);
@@ -99,7 +99,7 @@ internal static class SideChoice
         var select = Select(boxA);
         var here = _sameCredit && select != null && Choosing(select, 0);
         var offer = ResolveSplitOffer(here, peer, out var even);
-        Show(0, select, offer);
+        Show(0, select, offer, suppressCopyright: _sameCredit && IsMusicPage(select, 0));
 
         if (!here || _curtain != null || !Touched(0)) return;
         SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, 0);
@@ -133,7 +133,7 @@ internal static class SideChoice
         var select = Select(boxB);
         var here = select != null && Choosing(select, 1);
         var offer = ResolveSplitOffer(here, peer, out var even);
-        Show(1, select, offer);
+        Show(1, select, offer, suppressCopyright: IsMusicPage(select, 1));
 
         if (!here || _curtain != null || !Touched(1)) return;
         SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, 1);
@@ -154,10 +154,11 @@ internal static class SideChoice
     private static void Together(ProcessDataContainer box)
     {
         var select = Select(box);
-        var offer = DualProcessHost.IsSidecarReady && select != null && select.IsEntry(0) && select.IsEntry(1)
-            && Choosing(select, 0) && Choosing(select, 1)
+        var eligible = DualProcessHost.IsSidecarReady && select != null && select.IsEntry(0) && select.IsEntry(1)
             && !GameManager.IsCourseMode && !GameManager.IsEventMode && !GameManager.IsTutorial && !select.IsConnectionFolder();
-        for (var player = 0; player < 2; player++) Show(player, select, offer ? Offer.Apart : Offer.None);
+        var offer = eligible && Choosing(select, 0) && Choosing(select, 1);
+        for (var player = 0; player < 2; player++)
+            Show(player, select, offer ? Offer.Apart : Offer.None, suppressCopyright: eligible && IsMusicPage(select, player));
         if (!offer || !(Touched(0) || Touched(1))) return;
         for (var player = 0; player < 2; player++) SoundManager.PlaySE(Cue.SE_SYS_FIX, player);
         Behind(Leave(select, box, true), curtain =>
@@ -190,6 +191,9 @@ internal static class SideChoice
         var page = ((Page[])GameHandles.MusicSubSeq.GetValue(select))[player];
         return page is Page.Music or Page.Genre && !select.IsInputLocking(player);
     }
+
+    private static bool IsMusicPage(MusicSelectProcess select, int player) =>
+        select != null && ((Page[])GameHandles.MusicSubSeq.GetValue(select))[player] == Page.Music;
 
     private static bool AtTitle(ProcessDataContainer box, out bool busy)
     {
@@ -262,7 +266,7 @@ internal static class SideChoice
 
     private static readonly Dictionary<Offer, Sprite> Faces = new();
 
-    private static void Show(int player, MusicSelectProcess select, Offer offer)
+    private static void Show(int player, MusicSelectProcess select, Offer offer, bool suppressCopyright)
     {
         var monitor = select?.MonitorArray[player];
         var plate = Plates[player];
@@ -270,9 +274,10 @@ internal static class SideChoice
         var freedom = GameManager.IsFreedomMode && GameManager.IsFreedomCountDown && GameManager.GetFreedomModeMSec() > 0;
         if (plate == null || plate.Monitor != monitor)
         {
-            if (offer == Offer.None && !freedom) return;
+            if (offer == Offer.None && !freedom && !suppressCopyright) return;
             plate = Plates[player] = new Plate(monitor);
         }
+        plate.SetSuppressCopyright(suppressCopyright);
         plate.Show(offer);
     }
 
@@ -315,7 +320,7 @@ internal static class SideChoice
 
         internal readonly MusicSelectMonitor Monitor;
         internal readonly Transform MusicChainRoot;
-        internal bool IsPlateShown { get; private set; }
+        internal bool SuppressCopyright { get; private set; }
         private readonly GameObject _root, _clock;
         private readonly Image _face;
         private readonly Text _time;
@@ -367,7 +372,7 @@ internal static class SideChoice
 
         internal void Hide()
         {
-            SetPlateShown(false);
+            SetSuppressCopyright(false);
             if (_root) _root.SetActive(false);
         }
 
@@ -377,9 +382,13 @@ internal static class SideChoice
             var left = runs ? GameManager.GetFreedomModeMSec() : 0;
             var showClock = left > 0;
             var showPlate = offer != Offer.None;
-            if (!showPlate && !showClock) { _offer = Offer.None; Hide(); return; }
+            if (!showPlate && !showClock)
+            {
+                _offer = Offer.None;
+                if (_root) _root.SetActive(false);
+                return;
+            }
 
-            SetPlateShown(showPlate);
             _root.SetActive(true);
             _face.gameObject.SetActive(showPlate);
             if (showPlate)
@@ -409,17 +418,17 @@ internal static class SideChoice
             _time.color = totalSec <= 11.0 ? TenSecondClockColor : totalSec <= 60.0 ? OneMinuteClockColor : NormalClockColor;
         }
 
-        private void SetPlateShown(bool shown)
+        internal void SetSuppressCopyright(bool suppress)
         {
-            if (IsPlateShown == shown) return;
-            IsPlateShown = shown;
+            if (SuppressCopyright == suppress) return;
+            SuppressCopyright = suppress;
             if (MusicChainRoot == null || CardCopyrightImageField == null) return;
             foreach (var card in MusicChainRoot.GetComponentsInChildren<MusicChainCardObejct>(true))
             {
                 if (CardCopyrightImageField.GetValue(card) is not RawImage img) continue;
                 var holder = img.transform.parent;
                 if (holder == null) continue;
-                var want = !shown && img.texture != null;
+                var want = !suppress && img.texture != null;
                 if (holder.gameObject.activeSelf != want) holder.gameObject.SetActive(want);
             }
         }
