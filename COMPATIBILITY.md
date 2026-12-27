@@ -68,7 +68,7 @@
 
 ## 给其他 Mod 作者的适配建议
 
-如果你的 Mod 涉及以下几类行为，建议引用 `SinmaiDualSide.dll`（设为可选依赖）并调用 `DualSideApi` 做一下区分（具体写法见 [README.md](README.md)）：
+如果你的 Mod 涉及以下几类行为，建议引用 `SinmaiDualSide.dll`（设为可选依赖）并调用 `DualSideApi` 做一下区分（具体写法见 [MOD_API.md](MOD_API.md)）：
 
 1. **硬件输入与灯光**：读写 1P/2P 设备前先查 `DualSideApi.OwnsSeat(playerIndex)`，只读写当前进程负责的那一侧；2P 副进程只打开 2P 设备，不要去碰 1P。
 2. **本地端口、外部联动、全局快捷键**：在 `DualSideApi.IsSidecar` 为真时跳过监听固定端口、外部工具联动或整机级退出热键，避免和主进程撞车。
