@@ -5,11 +5,12 @@ using Manager;
 using Monitor;
 using Monitor.ModeSelect;
 using Process;
+using SinmaiDualSide.Sidecar;
 using Type = System.Type;
 
 namespace SinmaiDualSide.Core;
 
-// Unlocks FREEDOM mode for two players, drives Side B's independent countdown while split, and keeps time-up animations working.
+// Unlocks FREEDOM mode for two players; each process drives its own native GameManager timer independently when split.
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class FreedomForTwo
 {
@@ -17,14 +18,8 @@ internal static class FreedomForTwo
     private static readonly AccessTools.FieldRef<NextTrackProcess, NextTrackMonitor[]> Tracks = AccessTools.FieldRefAccess<NextTrackProcess, NextTrackMonitor[]>("_monitors");
     private static readonly AccessTools.FieldRef<NextTrackProcess, NextTrackProcess.NextTrackMode> Next = AccessTools.FieldRefAccess<NextTrackProcess, NextTrackProcess.NextTrackMode>("_mode");
 
-    private static AccessTools.FieldRef<long> _freedomTime;
-    private static Action<bool> _setFreedomCountDown;
-
     internal static void Install(HarmonyLib.Harmony h)
     {
-        _freedomTime = AccessTools.StaticFieldRefAccess<long>(AccessTools.Field(typeof(GameManager), "_freedomTime"));
-        _setFreedomCountDown = (Action<bool>)Delegate.CreateDelegate(typeof(Action<bool>), AccessTools.PropertySetter(typeof(GameManager), "IsFreedomCountDown"));
-
         Patch(typeof(ModeSelectMonitor), nameof(ModeSelectMonitor.SetModeSelectTypeDisable), nameof(Offered));
         Patch(typeof(GenericProcess), nameof(GenericProcess.SetVisibleTimer), nameof(TimerForBoth), args: [typeof(int), typeof(bool)]);
         Patch(typeof(GameManager), nameof(GameManager.UpdateGameTimer), nameof(Counting), nameof(AfterUpdateGameTimer));
@@ -64,27 +59,10 @@ internal static class FreedomForTwo
 
     private static void Counting(out bool __state) => __state = GameManager.IsFreedomCountDown;
 
-    private static void Ends(bool wasCounting)
-    {
-        if (wasCounting && !GameManager.IsFreedomCountDown && GameManager.IsFreedomMode)
-            GameManager.IsFreedomTimeUp = true;
-    }
-
     private static void AfterUpdateGameTimer(bool __state)
     {
-        Ends(__state);
-        if (!DualSideRuntime.Seeded || DualSideRuntime.Current == 1) return;
-        var was = DualSideRuntime.Switch(1);
-        try
-        {
-            var counting = GameManager.IsFreedomCountDown;
-            ref var left = ref _freedomTime();
-            if (left <= 0) _setFreedomCountDown(false);
-            Ends(counting);
-            if (GameManager.IsFreedomMode && GameManager.IsFreedomCountDown && !GameManager.IsFreedomTimerPause)
-                left -= GameManager.GetGameMSecAdd();
-        }
-        finally { DualSideRuntime.Switch(was); }
+        if (__state && !GameManager.IsFreedomCountDown && GameManager.IsFreedomMode)
+            GameManager.IsFreedomTimeUp = true;
     }
 
     private static void BeforeTimeUp(bool ___isAddAnim, out bool __state) => __state = ___isAddAnim;
@@ -95,5 +73,5 @@ internal static class FreedomForTwo
             Tracks(__instance)[1].PlayAnimIn();
     }
 
-    private static bool CardEndsIt() => !DualSideRuntime.Seeded;
+    private static bool CardEndsIt() => !DualProcessHost.IsSplit && !SidecarRole.IsSidecar;
 }

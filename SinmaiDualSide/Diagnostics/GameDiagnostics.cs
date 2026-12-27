@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using HarmonyLib;
@@ -7,14 +6,14 @@ using Manager;
 using MelonLoader;
 using Monitor;
 using Process;
-using SinmaiDualSide.Audio;
 using SinmaiDualSide.Core;
+using SinmaiDualSide.Sidecar;
 using UnityEngine;
 using Type = System.Type;
 
 namespace SinmaiDualSide.Diagnostics;
 
-// Tracks per-song frame hitches, phase transitions, and GameSequence.Init stalls with automatic MusicPrepare recovery.
+// Tracks per-song frame hitches, phase transitions, and GameSequence.Init stalls for both Host (1P) and Sidecar (2P).
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class GameDiagnostics
 {
@@ -27,15 +26,13 @@ internal static class GameDiagnostics
 
     private static readonly SongHitches[] Playing = new SongHitches[2];
     private static readonly Dictionary<GameProcess, (float Since, bool Logged)> InitWatch = new();
-    private static FieldInfo _gameSeqField, _gameMovieField, _gameMonitorsField, _soundPlayersField, _soundAcbsField;
+    private static FieldInfo _gameSeqField, _gameMovieField, _gameMonitorsField;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
         _gameSeqField = AccessTools.Field(typeof(GameProcess), "_sequence");
         _gameMovieField = AccessTools.Field(typeof(GameProcess), "_gameMovie");
         _gameMonitorsField = AccessTools.Field(typeof(GameProcess), "_monitors");
-        _soundPlayersField = AccessTools.Field(typeof(SoundCtrl), "_players");
-        _soundAcbsField = AccessTools.Field(typeof(SoundCtrl), "_acbs");
 
         h.Patch(AccessTools.Method(typeof(GameProcess), "OnUpdate", Type.EmptyTypes),
             postfix: new HarmonyMethod(typeof(GameDiagnostics), nameof(WatchGameInitStuck)));
@@ -45,31 +42,42 @@ internal static class GameDiagnostics
 
     internal static void ReportPhase(SidePhase phase)
     {
-        if (!DualSideRuntime.Enabled || phase != SidePhase.Game && phase != SidePhase.Result) return;
+        if ((!DualSideRuntime.Enabled && !SidecarRole.IsSidecar) || phase != SidePhase.Game && phase != SidePhase.Result) return;
         for (var player = 0; player < 2; player++)
         {
-            if (DualSideRuntime.Seeded ? player != DualSideRuntime.Current : !Singleton<UserDataManager>.Instance.GetUserData(player).IsEntry) continue;
+            if (SidecarRole.IsSidecar ? player != 1 : DualProcessHost.IsSplit ? player != 0 : !Singleton<UserDataManager>.Instance.GetUserData(player).IsEntry) continue;
             var score = Singleton<GamePlayManager>.Instance.GetGameScore(player);
-            MelonLogger.Msg($"[DualSide] {player + 1}P {phase}{(DualSideRuntime.Seeded ? " (split)" : "")}: song={GameManager.SelectMusicID[player]} level={GameManager.SelectDifficultyID[player]} track={GameManager.MusicTrackNumber}"
-                + (phase == SidePhase.Result && score != null ? $" achievement={score.GetAchivement():0.0000}" : ""));
+            var tag = SidecarRole.IsSidecar ? " (sidecar)" : DualProcessHost.IsSplit ? " (1B-host)" : "";
+            var line = $"[DualSide] {player + 1}P {phase}{tag}: song={GameManager.SelectMusicID[player]} level={GameManager.SelectDifficultyID[player]} track={GameManager.MusicTrackNumber}"
+                + (phase == SidePhase.Result && score != null ? $" achievement={score.GetAchivement():0.0000}" : "");
+            if (SidecarRole.IsSidecar) SidecarRole.Log(line);
+            else MelonLogger.Msg(line);
         }
     }
 
     internal static void RecordFrame(float ms)
     {
-        for (var side = 0; side < 2; side++)
+        var side = SidecarRole.IsSidecar ? 1 : 0;
+        if (!DualSideRuntime.InSong(side))
         {
-            if (!DualSideRuntime.InSong(side)) { if (Playing[side] != null) FlushSong(side); continue; }
-            if (Playing[side] == null) { Playing[side] = new SongHitches(); continue; }
-            var song = Playing[side];
-            song.Frames++;
-            if (ms <= 25f) continue;
-            song.Over25++;
-            if (ms > 50f) song.Over50++;
-            if (ms > 100f) song.Over100++;
-            var least = 0;
-            for (var i = 1; i < song.Ms.Length; i++) if (song.Ms[i] < song.Ms[least]) least = i;
-            if (ms > song.Ms[least]) { song.Ms[least] = ms; song.At[least] = SidePhaseTracker.PhaseOf(1 - side) + "@" + song.Frames; }
+            if (Playing[side] != null) FlushSong(side);
+            return;
+        }
+        if (Playing[side] == null) { Playing[side] = new SongHitches(); return; }
+        var song = Playing[side];
+        song.Frames++;
+        if (ms <= 25f) return;
+        song.Over25++;
+        if (ms > 50f) song.Over50++;
+        if (ms > 100f) song.Over100++;
+        var least = 0;
+        for (var i = 1; i < song.Ms.Length; i++) if (song.Ms[i] < song.Ms[least]) least = i;
+        if (ms > song.Ms[least])
+        {
+            var peerPhase = SidecarRole.IsSidecar ? (SidePhase)(SidecarSession.PeerState?.Phase ?? (int)SidePhase.Other)
+                : (SidePhase)(DualProcessHost.PeerState?.Phase ?? (int)SidePhase.Other);
+            song.Ms[least] = ms;
+            song.At[least] = peerPhase + "@" + song.Frames;
         }
     }
 
@@ -80,7 +88,9 @@ internal static class GameDiagnostics
         Array.Sort(song.Ms, song.At);
         var worst = new List<string>();
         for (var i = song.Ms.Length - 1; i >= 0 && song.Ms[i] > 0; i--) worst.Add($"{song.Ms[i]:0}ms({song.At[i]})");
-        MelonLogger.Msg($"[DualSide] {side + 1}P song: frames={song.Frames} over25={song.Over25} over50={song.Over50} over100={song.Over100} worst={string.Join(" ", [.. worst])}");
+        var line = $"[DualSide] {side + 1}P song: frames={song.Frames} over25={song.Over25} over50={song.Over50} over100={song.Over100} worst={string.Join(" ", [.. worst])}";
+        if (SidecarRole.IsSidecar) SidecarRole.Log(line);
+        else MelonLogger.Msg(line);
     }
 
     private static void WatchGameInitStuck(GameProcess __instance)
@@ -99,48 +109,15 @@ internal static class GameDiagnostics
         var mons = _gameMonitorsField?.GetValue(__instance) as GameMonitor[];
         var m0 = mons is { Length: > 0 } && mons[0] != null && mons[0].IsReady();
         var m1 = mons is { Length: > 1 } && mons[1] != null && mons[1].IsReady();
-        var side = DualSideRuntime.Current;
-        var song = side is 0 or 1 ? GameManager.SelectMusicID[side] : GameManager.SelectMusicID[0];
-        MelonLogger.Warning($"[DualSide] GameProcess Init stuck >3s: side={side + 1}P song={song} musicPrep={musicPrep} moviePrep={moviePrep} mon0Ready={m0} mon1Ready={m1} {DescribeSoundState(side)}");
-
-        if (!musicPrep && moviePrep && song > 0)
-        {
-            var music = Singleton<DataManager>.Instance.GetMusic(song);
-            if (music != null)
-            {
-                var acbId = side == 1 ? (int)SoundManager.AcbID.Max : (int)SoundManager.AcbID.Music;
-                AsyncCueSheet.InvalidateSlot(Singleton<SoundCtrl>.Instance, acbId);
-                MelonLogger.Warning($"[DualSide] Retrying SoundManager.MusicPrepare({music.cueName.id}) for {side + 1}P");
-                SoundManager.MusicPrepare(music.cueName.id);
-            }
-        }
+        var side = SidecarRole.IsSidecar ? 1 : 0;
+        var song = GameManager.SelectMusicID[side];
+        var msg = $"[DualSide] GameProcess Init stuck >3s: side={side + 1}P song={song} musicPrep={musicPrep} moviePrep={moviePrep} mon0Ready={m0} mon1Ready={m1}";
+        if (SidecarRole.IsSidecar) SidecarRole.Warn(msg);
+        else MelonLogger.Warning(msg);
     }
 
     private static void ClearGameInitWatch(GameProcess __instance)
     {
         if (__instance != null) InitWatch.Remove(__instance);
-    }
-
-    private static string DescribeSoundState(int side)
-    {
-        try
-        {
-            var ctrl = Singleton<SoundCtrl>.Instance;
-            var playerId = side == 1 ? (int)SoundManager.PlayerID.SystemEnd : (int)SoundManager.PlayerID.Music;
-            var acbId = side == 1 ? (int)SoundManager.AcbID.Max : (int)SoundManager.AcbID.Music;
-            var players = _soundPlayersField?.GetValue(ctrl) as IDictionary;
-            var acbs = _soundAcbsField?.GetValue(ctrl) as IDictionary;
-            var pStatus = "missing";
-            if (players != null && players.Contains(playerId))
-            {
-                var pObj = players[playerId];
-                pStatus = AccessTools.Field(pObj.GetType(), "Player")?.GetValue(pObj) is CriAtomExPlayer cri
-                    ? cri.GetStatus().ToString()
-                    : "nullCri";
-            }
-            var hasAcb = acbs != null && acbs.Contains(acbId);
-            return $"pid={playerId} pStatus={pStatus} acbId={acbId} hasAcb={hasAcb} slot=[{AsyncCueSheet.DescribeSlot(acbId)}]";
-        }
-        catch (Exception ex) { return $"diagErr={ex.Message}"; }
     }
 }

@@ -1,0 +1,434 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using System.Runtime.Serialization;
+using AMDaemon;
+using AMDaemon.Allnet;
+using HarmonyLib;
+using IO;
+using MAI2System;
+using Manager;
+using UnityEngine;
+using IoJvs = IO.Jvs;
+using SysPath = System.IO.Path;
+using Type = System.Type;
+
+namespace SinmaiDualSide.Sidecar;
+
+// Managed-boundary AMDaemon / hardware stub so the Sidecar process boots cleanly without amdaemon.exe or mai2hook.dll.
+[SuppressMessage("ReSharper", "InconsistentNaming")]
+internal static class SidecarAmDaemonStub
+{
+    internal sealed class AuthSnapshot
+    {
+        internal bool IsGood { get; set; }
+        internal string GameServerUri = string.Empty;
+        internal string GameServerHost = string.Empty;
+        internal uint LocationId = 1;
+        internal string LocationName = "Sidecar";
+        internal int RegionCode = 1;
+        internal string CountryCode = "JPN";
+        internal string AuthData = string.Empty;
+        internal string Keychip = "A63E-01E88888888";
+        internal string BoardId = "A63E-01E88888888";
+        internal string GameId = "SDEZ";
+        internal string OptionMountRootPath;
+        internal uint AppVersionRaw = (1u << 16) | (70u << 8) | 0u;
+        internal int CreditNow = 24;
+        internal int CreditRemain;
+        internal int CoinToCredit = 1;
+        internal bool CreditFreePlay;
+        internal bool IsOnline = true;
+    }
+
+    internal static AuthSnapshot AuthState { get; } = new();
+
+    private static readonly bool[] SeqPlaying = new bool[2];
+    private static bool _seqTest;
+    private static SerialId _cachedKeychip;
+    private static SerialId _cachedBoardId;
+    private static bool _serialsBuilt;
+
+    private static readonly PropertyInfo AmIsReadyProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.IsReady));
+    private static readonly PropertyInfo AmVersionProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.VersionNo));
+    private static readonly PropertyInfo AmBackupProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.Backup));
+    private static readonly PropertyInfo AmCreditProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.Credit));
+    private static readonly PropertyInfo AmAimeProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.AimeReader));
+    private static readonly PropertyInfo AmEmoneyProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.Emoney));
+    private static readonly PropertyInfo AmAccProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.Accounting));
+    private static readonly PropertyInfo AmNetProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.Network));
+    private static readonly PropertyInfo AmDelProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.Delivery));
+    private static readonly PropertyInfo AmTouchProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.NewTouchPanel));
+    private static readonly PropertyInfo AmLanProp = AccessTools.Property(typeof(AmManager), nameof(AmManager.IsLanAvailable));
+    private static readonly MethodInfo AmSetNextState = AccessTools.Method(typeof(AmManager), "setNextState", [typeof(AmManager.EState)]);
+
+    private static readonly FieldInfo JvsSwitchSubKey = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_subKey");
+    private static readonly FieldInfo JvsSwitchOld2 = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isStateOnOld2");
+    private static readonly FieldInfo JvsSwitchOld = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isStateOnOld");
+    private static readonly FieldInfo JvsSwitchOn = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isStateOn");
+    private static readonly FieldInfo JvsSwitchTrigOn = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isTriggerOn");
+    private static readonly FieldInfo JvsSwitchTrigOff = AccessTools.Field(typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic), "_isTriggerOff");
+
+    internal static void InstallSharedAudioPatch(HarmonyLib.Harmony h)
+    {
+        var m = AccessTools.Method(typeof(WasapiExclusive), nameof(WasapiExclusive.Intialize), Type.EmptyTypes);
+        if (m != null) h.Patch(m, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(ForceSharedWasapi)));
+    }
+
+    internal static void Install(HarmonyLib.Harmony h)
+    {
+        InitDefaultPaths();
+        InstallSharedAudioPatch(h);
+
+        // Prevent Sidecar from ever loading amdaemon_api.dll (avoid touching Host's amdaemon client0 shared-memory slot).
+        var apiType = typeof(AMDaemon.Core).Assembly.GetType("AMDaemon.Api");
+        if (apiType != null)
+        {
+            var apiCctor = apiType.TypeInitializer;
+            if (apiCctor != null) h.Patch(apiCctor, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(SkipVoid)));
+        }
+        var coreCctor = typeof(AMDaemon.Core).TypeInitializer;
+        if (coreCctor != null) h.Patch(coreCctor, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(SkipVoid)));
+
+        // AMDaemon.Core
+        PatchGetter(h, typeof(AMDaemon.Core), nameof(AMDaemon.Core.IsReady), nameof(RetTrue));
+        PatchGetter(h, typeof(AMDaemon.Core), nameof(AMDaemon.Core.IsExited), nameof(RetFalse));
+        PatchGetter(h, typeof(AMDaemon.Core), nameof(AMDaemon.Core.PlayerCount), nameof(RetInt2));
+        PatchNoOp(h, typeof(AMDaemon.Core), nameof(AMDaemon.Core.Execute));
+        PatchNoOp(h, typeof(AMDaemon.Core), nameof(AMDaemon.Core.Kill), Type.EmptyTypes);
+        PatchNoOp(h, typeof(AMDaemon.Core), nameof(AMDaemon.Core.Kill), [typeof(NextProcess)]);
+        PatchNoOp(h, typeof(AMDaemon.Core), nameof(AMDaemon.Core.Reboot));
+
+        // AMDaemon.Error
+        PatchGetter(h, typeof(AMDaemon.Error), nameof(AMDaemon.Error.IsOccurred), nameof(RetFalse));
+        PatchGetter(h, typeof(AMDaemon.Error), nameof(AMDaemon.Error.Number), nameof(RetInt0));
+        PatchGetter(h, typeof(AMDaemon.Error), nameof(AMDaemon.Error.Message), nameof(RetEmptyString));
+        PatchPrefix(h, typeof(AMDaemon.Error), nameof(AMDaemon.Error.Set), [typeof(int)], nameof(OnErrorSet));
+        PatchPrefix(h, typeof(AMDaemon.Error), nameof(AMDaemon.Error.Set), [typeof(int), typeof(int)], nameof(OnErrorSet));
+
+        // AMDaemon.Sequence
+        PatchPrefix(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.IsPlaying), [typeof(int)], nameof(OnSeqIsPlaying));
+        PatchGetter(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.IsTest), nameof(OnSeqIsTest));
+        PatchPrefix(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.BeginPlay), [typeof(int)], nameof(OnSeqBeginPlay));
+        PatchPrefix(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.EndPlay), [typeof(int)], nameof(OnSeqEndPlay));
+        PatchPrefix(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.BeginTest), Type.EmptyTypes, nameof(OnSeqBeginTest));
+        PatchPrefix(h, typeof(AMDaemon.Sequence), nameof(AMDaemon.Sequence.EndTest), Type.EmptyTypes, nameof(OnSeqEndTest));
+
+        // AMDaemon.Network / LanInstall / NetDelivery / Aime / Accounting / EMoney
+        PatchGetter(h, typeof(AMDaemon.Network), nameof(AMDaemon.Network.IsLanAvailable), nameof(RetTrue));
+        PatchGetter(h, typeof(AMDaemon.LanInstall), nameof(AMDaemon.LanInstall.IsServer), nameof(RetFalse));
+        PatchGetter(h, typeof(AMDaemon.LanInstall), nameof(AMDaemon.LanInstall.IsExitNeeded), nameof(RetFalse));
+        PatchGetter(h, typeof(AMDaemon.NetDelivery), nameof(AMDaemon.NetDelivery.IsExitNeeded), nameof(RetFalse));
+        PatchGetter(h, typeof(AMDaemon.Aime), nameof(AMDaemon.Aime.IsDBAlive), nameof(RetTrue));
+        PatchGetter(h, typeof(AMDaemon.Aime), nameof(AMDaemon.Aime.UnitCount), nameof(RetInt0));
+        PatchGetter(h, typeof(AMDaemon.Aime), nameof(AMDaemon.Aime.IsFirmUpdating), nameof(RetFalse));
+        PatchAllOverloadsNoOp(h, typeof(AMDaemon.Aime), nameof(AMDaemon.Aime.SendLog));
+
+        PatchGetter(h, typeof(AMDaemon.Allnet.Accounting), nameof(AMDaemon.Allnet.Accounting.IsAvailable), nameof(RetFalse));
+        PatchGetter(h, typeof(AMDaemon.Allnet.Accounting), nameof(AMDaemon.Allnet.Accounting.IsReporting), nameof(RetFalse));
+        PatchGetter(h, typeof(AMDaemon.Allnet.Accounting), nameof(AMDaemon.Allnet.Accounting.PlayerCount), nameof(RetInt0));
+
+        PatchGetter(h, typeof(AMDaemon.EMoney), nameof(AMDaemon.EMoney.IsAvailable), nameof(RetFalse));
+        PatchGetter(h, typeof(AMDaemon.EMoney), nameof(AMDaemon.EMoney.IsServiceAlive), nameof(RetFalse));
+        PatchGetter(h, typeof(AMDaemon.EMoney), nameof(AMDaemon.EMoney.IsAuthCompleted), nameof(RetFalse));
+        PatchGetter(h, typeof(AMDaemon.EMoney), nameof(AMDaemon.EMoney.IsReporting), nameof(RetFalse));
+        PatchPrefix(h, typeof(AMDaemon.EMoney), nameof(AMDaemon.EMoney.AvailableBrandCount), null, nameof(RetInt0));
+
+        // AMDaemon.Allnet.Auth
+        PatchGetter(h, typeof(Auth), nameof(Auth.IsAvailable), nameof(RetTrue));
+        PatchGetter(h, typeof(Auth), nameof(Auth.IsGood), nameof(GetAuthIsGood));
+        PatchGetter(h, typeof(Auth), nameof(Auth.IsDevelop), nameof(RetFalse));
+        PatchGetter(h, typeof(Auth), nameof(Auth.AuthTime), nameof(GetAuthTime));
+        PatchGetter(h, typeof(Auth), nameof(Auth.GameServerUri), nameof(GetAuthUri));
+        PatchGetter(h, typeof(Auth), nameof(Auth.GameServerHost), nameof(GetAuthHost));
+        PatchGetter(h, typeof(Auth), nameof(Auth.LocationId), nameof(GetAuthLocId));
+        PatchGetter(h, typeof(Auth), nameof(Auth.LocationName), nameof(GetAuthLocName));
+        PatchGetter(h, typeof(Auth), nameof(Auth.RegionCode), nameof(GetAuthRegionCode));
+        PatchGetter(h, typeof(Auth), nameof(Auth.CountryCode), nameof(GetAuthCountry));
+        PatchGetter(h, typeof(Auth), nameof(Auth.AuthData), nameof(GetAuthData));
+
+        // AMDaemon.System & AMDaemon.Version & AMDaemon.AppImage
+        PatchGetter(h, typeof(AMDaemon.System), nameof(AMDaemon.System.GameId), nameof(GetSysGameId));
+        PatchGetter(h, typeof(AMDaemon.System), nameof(AMDaemon.System.IsDevelop), nameof(RetFalse));
+        PatchGetter(h, typeof(AMDaemon.System), nameof(AMDaemon.System.RegionCode), nameof(GetSysRegion));
+        PatchGetter(h, typeof(AMDaemon.System), nameof(AMDaemon.System.KeychipId), nameof(GetSysKeychip));
+        PatchGetter(h, typeof(AMDaemon.System), nameof(AMDaemon.System.BoardId), nameof(GetSysBoardId));
+        PatchGetter(h, typeof(AMDaemon.System), nameof(AMDaemon.System.AppRootPath), nameof(GetSysAppRoot));
+
+        PatchGetter(h, typeof(AMDaemon.Version), nameof(AMDaemon.Version.Major), nameof(GetVersionMajor));
+        PatchGetter(h, typeof(AMDaemon.Version), nameof(AMDaemon.Version.Minor), nameof(GetVersionMinor));
+        PatchGetter(h, typeof(AMDaemon.Version), nameof(AMDaemon.Version.Patch), nameof(GetVersionPatch));
+        PatchPrefix(h, typeof(AMDaemon.Version), nameof(AMDaemon.Version.ToString), [typeof(bool)], nameof(VersionToString));
+
+        PatchGetter(h, typeof(AppImage), nameof(AppImage.CurrentVersion), nameof(GetAppVersion));
+        PatchGetter(h, typeof(AppImage), nameof(AppImage.OptionMountRootPath), nameof(GetOptionRoot));
+        PatchGetter(h, typeof(AppImage), nameof(AppImage.OptionCount), nameof(RetInt0));
+
+        // Manager.AmManager & sub-managers (bypass native AMDaemon calls completely)
+        PatchPrefix(h, typeof(AmManager), "Execute_WaitAmDaemonReady", Type.EmptyTypes, nameof(OnAmManagerWaitReady));
+        PatchPrefix(h, typeof(AmManager), "Execute_Run", Type.EmptyTypes, nameof(OnAmManagerRun));
+        PatchNoOp(h, typeof(AmManager), nameof(AmManager.Terminate));
+
+        PatchNoOp(h, typeof(Manager.Backup), "Enter_SetupRecords");
+        PatchNoOp(h, typeof(Manager.Backup), "Execute_SetupRecords");
+        PatchNoOp(h, typeof(Manager.Backup), "Execute_Ready");
+        PatchNoOp(h, typeof(BackupBookkeep), nameof(BackupBookkeep.updateCredit));
+        PatchNoOp(h, typeof(BackupBookkeep), nameof(BackupBookkeep.updateDaily));
+
+        PatchNoOp(h, typeof(Manager.Credit), nameof(Manager.Credit.Initialize));
+        PatchNoOp(h, typeof(Manager.Credit), nameof(Manager.Credit.Execute));
+        PatchNoOp(h, typeof(Manager.Credit), nameof(Manager.Credit.Terminate));
+        PatchNoOp(h, typeof(Manager.Credit), nameof(Manager.Credit.ClearPaydCost));
+        PatchAllOverloadsNoOp(h, typeof(Manager.Credit), nameof(Manager.Credit.SendAimeLog));
+        PatchGetter(h, typeof(Manager.Credit), nameof(Manager.Credit.NowCredit), nameof(GetCreditNow));
+        PatchGetter(h, typeof(Manager.Credit), nameof(Manager.Credit.Remain), nameof(GetCreditRemain));
+        PatchGetter(h, typeof(Manager.Credit), nameof(Manager.Credit.CoinToCredit), nameof(GetCoinToCredit));
+        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.IsFreePlay), Type.EmptyTypes, nameof(GetCreditFreePlay));
+        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.IsGameCostEnough), Type.EmptyTypes, nameof(RetTrue));
+        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.IsGameCostEnoughFreedom), Type.EmptyTypes, nameof(RetTrue));
+        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.IsAddCoinNow), Type.EmptyTypes, nameof(RetFalse));
+        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.GameCostEnoughPlay), Type.EmptyTypes, nameof(RetInt1));
+        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.GameCostEnoughFreedom), Type.EmptyTypes, nameof(RetInt2));
+
+        PatchNoOp(h, typeof(Manager.EMoney), nameof(Manager.EMoney.Initialize));
+        PatchNoOp(h, typeof(Manager.EMoney), nameof(Manager.EMoney.Update));
+        PatchNoOp(h, typeof(Manager.Accounting), nameof(Manager.Accounting.initialize));
+        PatchNoOp(h, typeof(Manager.Accounting), nameof(Manager.Accounting.execute));
+        PatchNoOp(h, typeof(Manager.Accounting), nameof(Manager.Accounting.terminate));
+        PatchNoOp(h, typeof(AimeReaderManager), nameof(AimeReaderManager.Initialize));
+        PatchNoOp(h, typeof(AimeReaderManager), nameof(AimeReaderManager.Execute));
+        PatchNoOp(h, typeof(AimeReaderManager), nameof(AimeReaderManager.EnableRead), [typeof(bool), typeof(bool)]);
+        PatchNoOp(h, typeof(Manager.Network), nameof(Manager.Network.initialize));
+        PatchNoOp(h, typeof(Manager.Network), nameof(Manager.Network.execute));
+        PatchNoOp(h, typeof(Manager.Network), nameof(Manager.Network.terminate));
+        PatchNoOp(h, typeof(Manager.Delivery), nameof(Manager.Delivery.initialize));
+        PatchNoOp(h, typeof(Manager.Delivery), nameof(Manager.Delivery.execute));
+        PatchNoOp(h, typeof(Manager.Delivery), nameof(Manager.Delivery.terminate));
+        PatchNoOp(h, typeof(OperationManager), nameof(OperationManager.Initialize), [typeof(bool)]);
+        PatchNoOp(h, typeof(OperationManager), nameof(OperationManager.Execute));
+        PatchNoOp(h, typeof(OperationManager), nameof(OperationManager.Terminate));
+
+        // IO.Jvs nested types (skip AMDaemon.Input / Output / UsbIO P/Invoke)
+        var jvsSwitch = typeof(IoJvs).GetNestedType("JvsSwitch", BindingFlags.NonPublic);
+        if (jvsSwitch != null)
+        {
+            var ctor = jvsSwitch.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).FirstOrDefault();
+            if (ctor != null) h.Patch(ctor, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(OnJvsSwitchCtor)));
+            var exec = AccessTools.Method(jvsSwitch, "Execute", Type.EmptyTypes);
+            if (exec != null) h.Patch(exec, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(OnJvsSwitchExecute)));
+        }
+        var jvsOut = typeof(IoJvs).GetNestedType("JvsOutput", BindingFlags.NonPublic);
+        if (jvsOut != null)
+        {
+            var ctor = jvsOut.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).FirstOrDefault();
+            if (ctor != null) h.Patch(ctor, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(SkipVoid)));
+            PatchNoOp(h, jvsOut, "Set", [typeof(bool)]);
+        }
+        var jvsPwm = typeof(IoJvs).GetNestedType("JvsOutputPwm", BindingFlags.NonPublic);
+        if (jvsPwm != null)
+        {
+            var ctor = jvsPwm.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).FirstOrDefault();
+            if (ctor != null) h.Patch(ctor, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(SkipVoid)));
+            PatchNoOp(h, jvsPwm, "Set", [typeof(byte), typeof(Color32), typeof(bool)]);
+            PatchNoOp(h, jvsPwm, "UpdatePwmFade", Type.EmptyTypes);
+        }
+
+        // Prevent PartyLink sockets from binding UDP/TCP ports against Host while keeping managers non-null for Awake.
+        PatchNoOp(h, typeof(PartyLink.DeliveryChecker), "destroyManager");
+        PatchNoOp(h, typeof(PartyLink.Setting), "destroyManager");
+        PatchNoOp(h, typeof(PartyLink.Advertise), "destroyManager");
+        PatchNoOp(h, typeof(Manager.Party.Party.Party), "DestroyManager");
+        foreach (var tName in new[] { "PartyLink.Setting+Manager", "PartyLink.DeliveryChecker+Manager", "PartyLink.Advertise+Manager", "Manager.Party.Party.Party+Manager" })
+        {
+            var t = AccessTools.TypeByName(tName);
+            if (t == null) continue;
+            PatchNoOp(h, t, "initialize");
+            PatchNoOp(h, t, "execute");
+            PatchNoOp(h, t, "terminate");
+            PatchNoOp(h, t, "Execute");
+            PatchNoOp(h, t, "Terminate");
+            PatchNoOp(h, t, "Start");
+        }
+
+        SidecarRole.Log($"SidecarAmDaemonStub installed (optionRoot={AuthState.OptionMountRootPath})");
+    }
+
+    private static void InitDefaultPaths()
+    {
+        if (!string.IsNullOrEmpty(SidecarRole.OptionRootOverride))
+        {
+            AuthState.OptionMountRootPath = SidecarRole.OptionRootOverride;
+            return;
+        }
+        var pkgRoot = SysPath.GetFullPath(SysPath.Combine(Application.dataPath, ".."));
+        var optDir = SysPath.Combine(pkgRoot, "option");
+        AuthState.OptionMountRootPath = Directory.Exists(optDir) ? optDir : pkgRoot;
+    }
+
+    private static bool ForceSharedWasapi()
+    {
+        var fmt = default(CriAtomUserExtension.WaveFormatExtensible);
+        fmt.Format = default(CriAtomUserExtension.WaveFormatEx);
+        fmt.Format.wFormatTag = 65534;
+        fmt.Format.nSamplesPerSec = 48000u;
+        fmt.Format.wBitsPerSample = 32;
+        fmt.Format.cbSize = 22;
+        fmt.Samples.wValidBitsPerSample = 24;
+        fmt.SubFormat = new Guid("00000001-0000-0010-8000-00aa00389b71");
+
+        var is8Ch = MAI2.Util.Singleton<SystemConfig>.Instance.config.Is8Ch;
+        fmt.Format.nChannels = (ushort)(is8Ch ? 8 : 2);
+        fmt.dwChannelMask = is8Ch ? 1599u : 3u;
+        fmt.Format.nBlockAlign = (ushort)(fmt.Format.wBitsPerSample / 8 * fmt.Format.nChannels);
+        fmt.Format.nAvgBytesPerSec = fmt.Format.nSamplesPerSec * fmt.Format.nBlockAlign;
+
+        CriAtomUserExtension.SetAudioClientShareMode(CriAtomUserExtension.AudioClientShareMode.Shared);
+        CriAtomUserExtension.SetAudioBufferTime(160000uL);
+        CriAtomUserExtension.SetAudioClientFormat(ref fmt);
+        SidecarRole.Log($"WasapiExclusive forced Shared (channels={fmt.Format.nChannels})");
+        return false;
+    }
+
+    private static SerialId MakeSerialId(string full)
+    {
+        var raw = string.IsNullOrEmpty(full) ? "A63E-01E88888888" : full;
+        var compact = raw.Replace("-", string.Empty);
+        if (compact.Length > 11) compact = compact.Substring(0, 11);
+        object boxed = FormatterServices.GetUninitializedObject(typeof(SerialId));
+        AccessTools.Field(typeof(SerialId), "<ValueRaw>k__BackingField")?.SetValue(boxed, raw);
+        AccessTools.Field(typeof(SerialId), "<ShortValueRaw>k__BackingField")?.SetValue(boxed, compact);
+        return (SerialId)boxed;
+    }
+
+    private static void EnsureSerials()
+    {
+        if (_serialsBuilt) return;
+        _cachedKeychip = MakeSerialId(AuthState.Keychip);
+        _cachedBoardId = MakeSerialId(AuthState.BoardId);
+        _serialsBuilt = true;
+    }
+
+    private static bool OnAmManagerWaitReady(AmManager __instance)
+    {
+        var v = AuthState.AppVersionRaw;
+        AmVersionProp?.SetValue(__instance, new VersionNo((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu), null);
+        AmBackupProp?.SetValue(__instance, new Manager.Backup(), null);
+        AmCreditProp?.SetValue(__instance, new Manager.Credit(), null);
+        AmEmoneyProp?.SetValue(__instance, new Manager.EMoney(), null);
+        AmAccProp?.SetValue(__instance, new Manager.Accounting(), null);
+        AmAimeProp?.SetValue(__instance, new AimeReaderManager(), null);
+        AmNetProp?.SetValue(__instance, new Manager.Network(), null);
+        AmDelProp?.SetValue(__instance, new Manager.Delivery(), null);
+        AmLanProp?.SetValue(__instance, true, null);
+        var panels = new NewTouchPanel[2];
+        for (var i = 0; i < 2; i++) panels[i] = new NewTouchPanel();
+        AmTouchProp?.SetValue(__instance, panels, null);
+        AmIsReadyProp?.SetValue(__instance, true, null);
+        AmSetNextState?.Invoke(__instance, [AmManager.EState.Run]);
+        SidecarRole.Log("AmManager ready (stubbed without AMDaemon)");
+        return false;
+    }
+
+    private static bool OnAmManagerRun() => false;
+
+    private static bool OnJvsSwitchCtor(object __instance, KeyCode __2)
+    {
+        JvsSwitchSubKey?.SetValue(__instance, __2);
+        return false;
+    }
+
+    private static bool OnJvsSwitchExecute(object __instance)
+    {
+        var old = (bool)(JvsSwitchOn?.GetValue(__instance) ?? false);
+        var old2 = (bool)(JvsSwitchOld?.GetValue(__instance) ?? false);
+        JvsSwitchOld2?.SetValue(__instance, old2);
+        JvsSwitchOld?.SetValue(__instance, old);
+        var key = JvsSwitchSubKey != null ? (KeyCode)JvsSwitchSubKey.GetValue(__instance) : KeyCode.None;
+        var flag = key != KeyCode.None && DebugInput.GetKey(key);
+        if ((old2 && !old) && flag) flag = false;
+        JvsSwitchOn?.SetValue(__instance, flag);
+        JvsSwitchTrigOn?.SetValue(__instance, flag && (flag ^ old));
+        JvsSwitchTrigOff?.SetValue(__instance, !flag && (flag ^ old));
+        return false;
+    }
+
+    private static bool SkipVoid() => false;
+    private static bool RetTrue(ref bool __result) { __result = true; return false; }
+    private static bool RetFalse(ref bool __result) { __result = false; return false; }
+    private static bool RetInt0(ref int __result) { __result = 0; return false; }
+    private static bool RetInt1(ref int __result) { __result = 1; return false; }
+    private static bool RetInt2(ref int __result) { __result = 2; return false; }
+    private static bool RetEmptyString(ref string __result) { __result = string.Empty; return false; }
+    private static bool GetCreditNow(ref int __result) { __result = AuthState.CreditNow; return false; }
+    private static bool GetCreditRemain(ref int __result) { __result = AuthState.CreditRemain; return false; }
+    private static bool GetCoinToCredit(ref int __result) { __result = Math.Max(1, AuthState.CoinToCredit); return false; }
+    private static bool GetCreditFreePlay(ref bool __result) { __result = AuthState.CreditFreePlay; return false; }
+
+    private static bool OnErrorSet(int __0, ref bool __result) { SidecarRole.Warn($"Suppressed AMDaemon.Error.Set({__0})"); __result = true; return false; }
+    private static bool OnSeqIsPlaying(int __0, ref bool __result) { __result = __0 is 0 or 1 && SeqPlaying[__0]; return false; }
+    private static bool OnSeqIsTest(ref bool __result) { __result = _seqTest; return false; }
+    private static bool OnSeqBeginPlay(int __0, ref bool __result) { if (__0 is 0 or 1) SeqPlaying[__0] = true; __result = true; return false; }
+    private static bool OnSeqEndPlay(int __0, ref bool __result) { if (__0 is 0 or 1) SeqPlaying[__0] = false; __result = true; return false; }
+    private static bool OnSeqBeginTest(ref bool __result) { _seqTest = true; __result = true; return false; }
+    private static bool OnSeqEndTest(ref bool __result) { _seqTest = false; __result = true; return false; }
+
+    private static bool GetAuthIsGood(ref bool __result) { __result = AuthState.IsGood; return false; }
+    private static bool GetAuthTime(ref DateTime __result) { __result = DateTime.Now; return false; }
+    private static bool GetAuthUri(ref string __result) { __result = AuthState.GameServerUri; return false; }
+    private static bool GetAuthHost(ref string __result) { __result = AuthState.GameServerHost; return false; }
+    private static bool GetAuthLocId(ref uint __result) { __result = AuthState.LocationId; return false; }
+    private static bool GetAuthLocName(ref string __result) { __result = AuthState.LocationName; return false; }
+    private static bool GetAuthRegionCode(ref int __result) { __result = AuthState.RegionCode; return false; }
+    private static bool GetAuthCountry(ref string __result) { __result = AuthState.CountryCode; return false; }
+    private static bool GetAuthData(ref string __result) { __result = AuthState.AuthData; return false; }
+
+    private static bool GetSysGameId(ref string __result) { __result = AuthState.GameId; return false; }
+    private static bool GetSysRegion(ref RegionCode __result) { __result = (RegionCode)AuthState.RegionCode; return false; }
+    private static bool GetSysKeychip(ref SerialId __result) { EnsureSerials(); __result = _cachedKeychip; return false; }
+    private static bool GetSysBoardId(ref SerialId __result) { EnsureSerials(); __result = _cachedBoardId; return false; }
+    private static bool GetSysAppRoot(ref string __result) { __result = SysPath.GetFullPath(SysPath.Combine(Application.dataPath, "..")); return false; }
+
+    private static bool GetVersionMajor(AMDaemon.Version __instance, ref uint __result) { __result = (__instance.Value >> 16) & 0xFFu; return false; }
+    private static bool GetVersionMinor(AMDaemon.Version __instance, ref uint __result) { __result = (__instance.Value >> 8) & 0xFFu; return false; }
+    private static bool GetVersionPatch(AMDaemon.Version __instance, ref uint __result) { __result = __instance.Value & 0xFFu; return false; }
+    private static bool VersionToString(AMDaemon.Version __instance, bool __0, ref string __result)
+    {
+        uint maj = (__instance.Value >> 16) & 0xFFu, min = (__instance.Value >> 8) & 0xFFu, pat = __instance.Value & 0xFFu;
+        __result = __0 ? $"{maj}.{min:00}" : $"{maj}.{min:00}.{pat:00}";
+        return false;
+    }
+
+    private static bool GetAppVersion(ref AMDaemon.Version __result)
+    {
+        object boxed = FormatterServices.GetUninitializedObject(typeof(AMDaemon.Version));
+        AccessTools.Field(typeof(AMDaemon.Version), "<Value>k__BackingField")?.SetValue(boxed, AuthState.AppVersionRaw);
+        __result = (AMDaemon.Version)boxed;
+        return false;
+    }
+
+    private static bool GetOptionRoot(ref string __result) { __result = AuthState.OptionMountRootPath ?? string.Empty; return false; }
+
+    private static void PatchGetter(HarmonyLib.Harmony h, Type type, string propName, string hookName)
+    {
+        var m = AccessTools.PropertyGetter(type, propName);
+        if (m != null) h.Patch(m, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), hookName));
+    }
+
+    private static void PatchPrefix(HarmonyLib.Harmony h, Type type, string methodName, Type[] args, string hookName)
+    {
+        var m = args != null ? AccessTools.Method(type, methodName, args) : AccessTools.Method(type, methodName);
+        if (m != null) h.Patch(m, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), hookName));
+    }
+
+    private static void PatchNoOp(HarmonyLib.Harmony h, Type type, string methodName, Type[] args = null)
+    {
+        var m = args != null ? AccessTools.Method(type, methodName, args) : AccessTools.Method(type, methodName);
+        if (m != null) h.Patch(m, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(SkipVoid)));
+    }
+
+    private static void PatchAllOverloadsNoOp(HarmonyLib.Harmony h, Type type, string methodName)
+    {
+        foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+            if (m.Name == methodName && !m.IsAbstract)
+                h.Patch(m, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(SkipVoid)));
+    }
+}

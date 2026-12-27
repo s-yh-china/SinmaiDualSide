@@ -7,6 +7,7 @@ using Manager;
 using Monitor;
 using Process;
 using Process.AdvertiseCommercial;
+using SinmaiDualSide.Sidecar;
 using UnityEngine;
 using UnityEngine.UI;
 using Area = Manager.InputManager.TouchPanelArea;
@@ -15,7 +16,7 @@ using Page = Process.MusicSelectProcess.SubSequence;
 
 namespace SinmaiDualSide.Core;
 
-// Bottom split/rejoin plate (E5/D5) on genre and song select pages, plus the FREEDOM remaining-time pill.
+// Bottom split/rejoin plate (E5/D5) on genre and song select pages plus FREEDOM remaining-time pill for both Host and Sidecar.
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SideChoice
 {
@@ -50,25 +51,90 @@ internal static class SideChoice
         behind();
     }
 
-    internal static void Frame(ProcessDataContainer boxA, ProcessDataContainer boxB)
+    internal static void FrameHost(ProcessDataContainer boxA)
     {
-        if (!DualSideRuntime.Seeded) { Together(boxA); return; }
+        if (!DualProcessHost.IsSplit)
+        {
+            Together(boxA);
+            return;
+        }
         if (SplitGuards.IsPartFading)
         {
             Plates[0]?.Hide();
             Plates[1]?.Hide();
             return;
         }
-        bool titleA = AtTitle(boxA, out var busyA), titleB = AtTitle(boxB, out var busyB);
-        if (titleA || titleB) _sameCredit = false;
-        if (titleA && titleB && !busyA && !busyB) { DualSideRuntime.Unite(); return; }
-        Parted(boxA, boxB);
+
+        var peer = DualProcessHost.PeerState;
+        var titleA = AtTitle(boxA, out var busyA);
+        if (titleA || (peer != null && peer.AtTitle)) _sameCredit = false;
+        if (titleA && (peer == null || peer.AtTitle) && !busyA && !(peer?.BusyTitle ?? false))
+        {
+            DualProcessHost.AbortToSingle();
+            return;
+        }
+
+        var select = Select(boxA);
+        var here = _sameCredit && select != null && Choosing(select, 0);
+        var peerChoosing = peer != null && peer.ChoosingMusic;
+        var hostTracks = LocalTracks();
+        var peerTracks = peer != null ? $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}" : string.Empty;
+        var both = here && peerChoosing;
+        var even = both && hostTracks == peerTracks;
+        var offer = !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
+        Show(0, select, offer);
+
+        if (!here || _curtain != null || !Touched(0)) return;
+        SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, 0);
+        if (!even) return;
+        TriggerHostRejoin(boxA, select);
+    }
+
+    internal static void TriggerHostRejoinFromRemote(ProcessDataContainer boxA)
+    {
+        if (!_sameCredit || _curtain != null) return;
+        var select = Select(boxA);
+        if (select == null || !Choosing(select, 0)) return;
+        SoundManager.PlaySE(Cue.SE_SYS_FIX, 0);
+        TriggerHostRejoin(boxA, select);
+    }
+
+    private static void TriggerHostRejoin(ProcessDataContainer boxA, MusicSelectProcess select)
+    {
+        KeepPlace(select);
+        var captured = select;
+        DualProcessHost.RequestRejoin(() =>
+        {
+            _sameCredit = false;
+            var cur = Select(boxA) ?? captured;
+            if (cur != null) Leave(cur, boxA, true);
+        });
+    }
+
+    internal static void FrameSidecar(ProcessDataContainer boxB, SideSnapshot.HeartbeatPayload peer)
+    {
+        var select = Select(boxB);
+        var here = select != null && Choosing(select, 1);
+        var peerChoosing = peer != null && peer.ChoosingMusic;
+        var myTracks = LocalTracks();
+        var peerTracks = peer != null ? $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}" : string.Empty;
+        var both = here && peerChoosing;
+        var even = both && myTracks == peerTracks;
+        var offer = !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
+        Show(1, select, offer);
+
+        if (!here || _curtain != null || !Touched(1)) return;
+        SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, 1);
+        if (!even) return;
+        KeepPlace(select);
+        SidecarSession.RequestRejoin();
     }
 
     private static void Together(ProcessDataContainer box)
     {
         var select = Select(box);
-        var offer = select != null && select.IsEntry(0) && select.IsEntry(1) && Choosing(select, 0) && Choosing(select, 1)
+        var offer = DualProcessHost.IsSidecarReady && select != null && select.IsEntry(0) && select.IsEntry(1)
+            && Choosing(select, 0) && Choosing(select, 1)
             && !GameManager.IsCourseMode && !GameManager.IsEventMode && !GameManager.IsTutorial && !select.IsConnectionFolder();
         for (var player = 0; player < 2; player++) Show(player, select, offer ? Offer.Apart : Offer.None);
         if (!offer || !(Touched(0) || Touched(1))) return;
@@ -80,40 +146,8 @@ internal static class SideChoice
         });
     }
 
-    private static void Parted(ProcessDataContainer boxA, ProcessDataContainer boxB)
-    {
-        var select = new[] { Select(boxA), Select(boxB) };
-        var both = _sameCredit && select[0] != null && Choosing(select[0], 0) && select[1] != null && Choosing(select[1], 1);
-        var even = both && Tracks(0) == Tracks(1);
-        for (var player = 0; player < 2; player++)
-        {
-            var seat = player;
-            var here = _sameCredit && select[seat] != null && Choosing(select[seat], seat);
-            var offer = !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
-            As(seat, () => Show(seat, select[seat], offer));
-            if (!here || _curtain != null || !Touched(seat)) continue;
-            SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, seat);
-            if (!even) continue;
-            SoundManager.PlaySE(Cue.SE_SYS_FIX, 1 - seat);
-            As(1, () => Leave(select[1], boxB, false));
-            As(0, () => Behind(Leave(select[0], boxA, true), _ => { if (_sameCredit) DualSideRuntime.Rejoin(); _sameCredit = false; }));
-            return;
-        }
-    }
-
-    private static void As(int side, Action what)
-    {
-        var was = DualSideRuntime.Switch(side);
-        try { what(); }
-        finally { DualSideRuntime.Switch(was); }
-    }
-
-    private static string Tracks(int side)
-    {
-        string tracks = null;
-        As(side, () => tracks = GameManager.MusicTrackNumber + "/" + Singleton<GamePlayManager>.Instance.GetScoreListCount() + "/" + GameManager.GetMaxTrackCount());
-        return tracks;
-    }
+    private static string LocalTracks() =>
+        GameManager.MusicTrackNumber + "/" + Singleton<GamePlayManager>.Instance.GetScoreListCount() + "/" + GameManager.GetMaxTrackCount();
 
     private static bool Touched(int player)
     {
@@ -123,8 +157,10 @@ internal static class SideChoice
 
     private static MusicSelectProcess Select(ProcessDataContainer box)
     {
+        if (box?.processManager == null) return null;
         foreach (var step in Running(box.processManager))
-            if (step.State == ProcessManager.ProcessState.Update && step.Process is MusicSelectProcess select) return Stage.GetValue(select).ToString() == "Update" ? select : null;
+            if (step.State == ProcessManager.ProcessState.Update && step.Process is MusicSelectProcess select)
+                return Stage.GetValue(select).ToString() == "Update" ? select : null;
         return null;
     }
 
@@ -175,8 +211,9 @@ internal static class SideChoice
         return curtain;
     }
 
-    private static void KeepPlace(MusicSelectProcess select)
+    internal static void KeepPlace(MusicSelectProcess select)
     {
+        if (select == null) return;
         GameManager.SortMusicSetting = (SortMusicID)SongSort.GetValue(select);
         GameManager.SortCategorySetting = select.CategorySortSetting;
         GameManager.PlayStatusSetting = (PlaystatusTabID)PlayStatus.GetValue(select);

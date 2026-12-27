@@ -4,12 +4,14 @@ using HarmonyLib;
 using Manager;
 using Monitor;
 using Monitor.Common;
+using SinmaiDualSide.Sidecar;
 using UnityEngine;
 using Type = System.Type;
 
 namespace SinmaiDualSide.Core;
 
-// Isolates shared global resources while split: CustomMaterial, submonitor appeal banners, photo webcam, and split curtain timing.
+// Isolates shared resources while split: disables photo webcam (avoid 3102/stalls), suppresses cross-side appeals,
+// snaps boot notice overlays, and holds Host's Part curtain until Sidecar confirms its right-half overlay is visible.
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SplitGuards
 {
@@ -27,13 +29,9 @@ internal static class SplitGuards
         h.Patch(AccessTools.Method(typeof(CommonMonitor), nameof(CommonMonitor.RequestAppealFrame)),
             prefix: Hook(nameof(SuppressAppealWhileBothActive)));
         h.Patch(AccessTools.Method(typeof(FadeProcess), "OnLateUpdate", Type.EmptyTypes),
-            prefix: Hook(nameof(HoldPartFadeUntilBReady)));
+            prefix: Hook(nameof(HoldPartFadeUntilSidecarReady)));
         h.Patch(AccessTools.Method(typeof(FadeProcess), "OnRelease", Type.EmptyTypes),
             postfix: Hook(nameof(OnFadeRelease)));
-
-        var customMatRemoveAll = AccessTools.Method(AccessTools.TypeByName("CustomMaterial"), "RemoveAll", Type.EmptyTypes);
-        if (customMatRemoveAll != null)
-            h.Patch(customMatRemoveAll, prefix: Hook(nameof(SkipWhileSplit)));
 
         var camAvail = AccessTools.PropertyGetter(typeof(CameraManager), nameof(CameraManager.IsAvailableCamera));
         if (camAvail != null)
@@ -52,13 +50,12 @@ internal static class SplitGuards
     internal static void BeginPartFade(FadeProcess fade) => _partFade = fade;
     internal static void ClearPartFade() => _partFade = null;
 
-    // Begin(true) runs inside FadeProcess.OnLateUpdate after Unity's Animator pass, so snap Out-state notices before render.
-    internal static void HideBootOverlays(Transform rightMonitor, Transform cover)
+    internal static void HideBootOverlays(Transform monitorRoot, Transform cover = null)
     {
-        if (rightMonitor == null) return;
-        foreach (var ctrl in rightMonitor.GetComponentsInChildren<OperationInformationController>(true))
+        if (monitorRoot == null) return;
+        foreach (var ctrl in monitorRoot.GetComponentsInChildren<OperationInformationController>(true))
             SnapAnimators(ctrl.transform);
-        foreach (var ctrl in rightMonitor.GetComponentsInChildren<MaintenanceInformationController>(true))
+        foreach (var ctrl in monitorRoot.GetComponentsInChildren<MaintenanceInformationController>(true))
             SnapAnimators(ctrl.transform);
         if (cover != null) cover.SetAsLastSibling();
     }
@@ -69,29 +66,29 @@ internal static class SplitGuards
             if (anim != null && anim.isActiveAndEnabled) anim.Update(0f);
     }
 
-    private static bool SkipWhileSplit() => !DualSideRuntime.Seeded;
+    private static bool SkipWhileSplit() => !DualProcessHost.IsSplit;
     private static void BeginCameraErrorCheck() => _checkingCameraError = true;
     private static void EndCameraErrorCheck() => _checkingCameraError = false;
 
     private static bool DisablePhotoCameraWhileSplit(ref bool __result)
     {
-        if (!DualSideRuntime.Seeded || _checkingCameraError) return true;
+        if (!DualProcessHost.IsSplit || _checkingCameraError) return true;
         __result = false;
         return false;
     }
 
     private static void SuppressAppealWhileBothActive(ref DB.OptionAppealID appealId)
     {
-        if (!DualSideRuntime.Seeded || DualSideRuntime.Current is not (0 or 1)) return;
-        var other = SidePhaseTracker.PhaseOf(1 - DualSideRuntime.Current);
-        if (other != SidePhase.Attract && other != SidePhase.Boot)
+        if (!DualProcessHost.IsSplit) return;
+        var peer = DualProcessHost.PeerState;
+        if (peer != null && !peer.AtTitle)
             appealId = DB.OptionAppealID.OFF;
     }
 
-    private static void HoldPartFadeUntilBReady(FadeProcess __instance)
+    private static void HoldPartFadeUntilSidecarReady(FadeProcess __instance)
     {
         if (_partFade == null || !ReferenceEquals(__instance, _partFade)) return;
-        if (!DualSideRuntime.Seeded || !DualSideRuntime.HasActiveStagedJobB)
+        if (!DualProcessHost.IsPartPending)
         {
             if (_fadeStateField != null && Convert.ToInt32(_fadeStateField.GetValue(__instance)) == 3)
                 _partFade = null;

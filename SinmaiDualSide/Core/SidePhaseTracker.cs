@@ -5,8 +5,8 @@ using Process;
 using Process.Information;
 using Process.ModeSelect;
 using Process.MusicSelectInfo;
-using SinmaiDualSide.Audio;
 using SinmaiDualSide.Diagnostics;
+using SinmaiDualSide.Sidecar;
 
 namespace SinmaiDualSide.Core;
 
@@ -83,7 +83,7 @@ internal static class SidePhaseTracker
         HarmonyMethod Hook(string name) => new(typeof(SidePhaseTracker), name);
     }
 
-    private static int ActiveSide => DualSideRuntime.Current == 1 ? 1 : 0;
+    private static int ActiveSide => SidecarRole.IsSidecar ? 1 : 0;
 
     private static void OnProcessStart(object __instance)
     {
@@ -91,7 +91,6 @@ internal static class SidePhaseTracker
         var side = ActiveSide;
         CurrentPhase[side] = phase;
         CurrentOwner[side] = __instance;
-        if (phase == SidePhase.Game) MusicClock.Begin();
         GameDiagnostics.ReportPhase(phase);
     }
 
@@ -99,7 +98,6 @@ internal static class SidePhaseTracker
     {
         if (__instance == null || !Tracked.TryGetValue(__instance.GetType(), out var phase)) return;
         var side = ActiveSide;
-        if (phase == SidePhase.Game) MusicClock.End();
         if (ReferenceEquals(CurrentOwner[side], __instance))
         {
             CurrentOwner[side] = null;

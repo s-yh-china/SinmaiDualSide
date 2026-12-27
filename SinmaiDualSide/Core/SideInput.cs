@@ -4,11 +4,12 @@ using HarmonyLib;
 using IO;
 using Manager;
 using Mecha;
+using SinmaiDualSide.Sidecar;
 using Type = System.Type;
 
 namespace SinmaiDualSide.Core;
 
-// Masks the inactive player's input rows and blocks foreign LED/lamp writes during each side's turn.
+// Masks 2P input rows and blocks 2P LED/lamp writes on Host while split in 1B dual-process mode.
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SideInput
 {
@@ -30,27 +31,17 @@ internal static class SideInput
                 for (var at = 0; at < _idle.Length; at += 8) Buffer.BlockCopy(BitConverter.GetBytes(idle), 0, _idle, at, 8);
         }
 
-        internal void Mask(int player)
+        internal void ClearPlayer(int player)
         {
             for (var f = 0; f < _frames; f++)
-            {
-                var at = (f * 2 + player) * _row;
-                Buffer.BlockCopy(_table, at, _kept, f * _row, _row);
-                Buffer.BlockCopy(_idle, f * _row, _table, at, _row);
-            }
-        }
-
-        internal void Unmask(int player)
-        {
-            for (var f = 0; f < _frames; f++) Buffer.BlockCopy(_kept, f * _row, _table, (f * 2 + player) * _row, _row);
+                Buffer.BlockCopy(_idle, f * _row, _table, (f * 2 + player) * _row, _row);
         }
     }
 
     private const long NoRepeat = 4294967295L;
     private static Rows[] _rows;
     private static List<int>[][] _lists;
-    private static readonly List<int> None = [];
-    private static List<int>[] _keptLists;
+    private static bool _maskSeat1;
 
     internal static void Install(HarmonyLib.Harmony h)
     {
@@ -64,7 +55,9 @@ internal static class SideInput
         foreach (var name in new[] { "PlayerButtonRepeatTime", "PlayerTouchPanelRepeatTime" })
             rows.Add(new Rows(Table<Array>(name), NoRepeat));
         _lists = [Table<List<int>[]>("DownButtonList"), Table<List<int>[]>("PushButtonList")];
-        _keptLists = new List<int>[_lists.Length];
+
+        h.Patch(Need(typeof(InputManager), "UpdateAmInput"), postfix: new HarmonyMethod(typeof(SideInput), nameof(ClearMaskedRows)));
+        h.Patch(Need(typeof(InputManager), "UpdateTouchPanel"), postfix: new HarmonyMethod(typeof(SideInput), nameof(ClearMaskedRows)));
 
         var log = AccessTools.TypeByName("IO.TouchPanel.GameInputLog") ?? throw new TypeLoadException("GameInputLog");
         foreach (var name in new[] { "StateOn", "TriggerOn" })
@@ -91,25 +84,20 @@ internal static class SideInput
     private static MethodInfo Need(Type type, string name) =>
         AccessTools.Method(type, name) ?? throw new MissingMethodException(type.Name, name);
 
-    internal static void Switch(int from, int to)
+    internal static void SetMaskSeat1(bool mask)
     {
-        if (from >= 0) Show(1 - from);
-        if (to >= 0) Hide(1 - to);
+        _maskSeat1 = mask;
+        if (mask) ClearMaskedRows();
     }
 
-    private static void Hide(int player)
+    private static void ClearMaskedRows()
     {
-        foreach (var rows in _rows) rows.Mask(player);
-        for (var i = 0; i < _lists.Length; i++) { _keptLists[i] = _lists[i][player]; _lists[i][player] = None; }
+        if (!_maskSeat1 || _rows == null) return;
+        foreach (var rows in _rows) rows.ClearPlayer(1);
+        for (var i = 0; i < _lists.Length; i++) _lists[i][1]?.Clear();
     }
 
-    private static void Show(int player)
-    {
-        foreach (var rows in _rows) rows.Unmask(player);
-        for (var i = 0; i < _lists.Length; i++) _lists[i][player] = _keptLists[i];
-    }
-
-    private static bool Foreign(int player) => DualSideRuntime.Current >= 0 && player != DualSideRuntime.Current;
+    private static bool Foreign(int player) => _maskSeat1 && DualProcessHost.IsSplit && player == 1;
     private static bool OwnPanel(uint side, ref bool __result) { if (!Foreign((int)side)) return true; __result = false; return false; }
     private static bool OwnSlide(uint playerID, ref bool __result) { if (!Foreign((int)playerID)) return true; __result = false; return false; }
     private static bool OwnBoard(Bd15070_4IF.InitParam ____initParam) => !Foreign(____initParam.index);

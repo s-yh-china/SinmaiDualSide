@@ -1,0 +1,408 @@
+using System.Collections;
+using System.Reflection;
+using AMDaemon;
+using AMDaemon.Allnet;
+using HarmonyLib;
+using MAI2.Util;
+using Manager;
+using Manager.Operation;
+using Manager.UserDatas;
+using Net;
+using Net.VO.Mai2;
+using Util;
+using Type = System.Type;
+
+namespace SinmaiDualSide.Sidecar;
+
+// Serializes and restores BootSync (auth/operation config) and SeatSnapshot (2P credit state at MusicSelect checkpoint).
+internal static class SideSnapshot
+{
+    private static readonly HashSet<string> MachineGameManagerFields =
+    [
+        "StreamingAssetsPath", "IsGotoSystemTest", "IsGotoReboot", "IsException", "IsGotoSystemError", "IsErrorMode",
+        "IsGameProcMode", "IsInitializeEnd", "_gameMasterPreTime", "_gameMasterTime", "_gameMasterFrame",
+        "_gameMasterAddFrame", "_gameMasterPreRealTime", "_gameMasterTimeD", "_gameMasterPreTimeD"
+    ];
+
+    private static readonly string[] MapMasterFields =
+    [
+        "RefUserMapList", "RefExistMapIDList", "IsCallAwake", "IsNeedAwake", "RefConvertUserMapList",
+        "IsConvertMapDistance", "TicketID", "<IsCreateMapData>k__BackingField"
+    ];
+
+    private static readonly FieldInfo UserDataArrayField = AccessTools.Field(typeof(UserDataManager), "_userData");
+    private static readonly FieldInfo NetUserDataArrayField = AccessTools.Field(typeof(NetDataManager), "_netUserData");
+    private static readonly FieldInfo NetLoginVosField = AccessTools.Field(typeof(NetDataManager), "_loginVOs");
+    private static readonly FieldInfo OpDataField = AccessTools.Field(typeof(OperationManager), "_operationData");
+    private static readonly FieldInfo OpDownloadDataField = AccessTools.Field(typeof(OperationManager), "_downloadData");
+    private static readonly FieldInfo OpAuthGoodField = AccessTools.Field(typeof(OperationManager), "<IsAuthGood>k__BackingField");
+    private static readonly FieldInfo OpDownloaderField = AccessTools.Field(typeof(OperationManager), "_dataDownloader");
+    private static readonly FieldInfo OpAuthDataField = AccessTools.Field(typeof(OperationManager), "_authData");
+    private static readonly FieldInfo DlIsOnlineField = AccessTools.Field(typeof(DataDownloader), "_isOnline");
+    private static readonly FieldInfo DlWasSuccessField = AccessTools.Field(typeof(DataDownloader), "<WasDownloadSuccessOnce>k__BackingField");
+    private static readonly FieldInfo PlayBaseTimeField = AccessTools.Field(typeof(TimeManager), "<PlayBaseTime>k__BackingField");
+    private static readonly FieldInfo ScoreListsField = AccessTools.Field(typeof(GamePlayManager), "_scoreLists");
+
+    internal sealed class BootSyncPayload
+    {
+        internal bool AuthIsGood;
+        internal string ServerUri;
+        internal string ServerHost;
+        internal uint LocationId;
+        internal string LocationName;
+        internal int RegionCode;
+        internal string CountryCode;
+        internal string AuthData;
+        internal string Keychip;
+        internal string BoardId;
+        internal string GameId;
+        internal string OptionMountRootPath;
+        internal uint AppVersionRaw;
+        internal string NetClientId;
+        internal bool IsOnline;
+        internal bool WasDownloadSuccessOnce;
+        internal bool IsAliveAime;
+        internal int CreditNow, CreditRemain, CoinToCredit;
+        internal bool CreditFreePlay;
+        internal OperationData OperationData;
+        internal int HostX, HostY, HostW, HostH;
+    }
+
+    internal sealed class SeatPayload
+    {
+        internal UserData UserData;
+        internal NetUserData NetUserData;
+        internal UserLoginResponseVO LoginVo;
+        internal string AccessToken;
+        internal long PlayBaseTime;
+        internal Dictionary<string, object> GameManagerFields;
+        internal List<GameScoreList> TrackScores;
+        internal Dictionary<string, object> GhostFields;
+        internal Dictionary<string, object> MissionFields;
+        internal Dictionary<string, object> TicketFields;
+        internal Dictionary<string, object> CourseFields;
+        internal Dictionary<string, object> MagicalPassFields;
+        internal Dictionary<string, object> MapMasterFields;
+        internal int HostX, HostY, HostW, HostH;
+    }
+
+    internal sealed class HeartbeatPayload
+    {
+        internal int Phase;
+        internal uint TrackNumber;
+        internal int ScoreListCount;
+        internal uint MaxTrackCount;
+        internal long FreedomMs;
+        internal bool InSong;
+        internal bool ChoosingMusic;
+        internal bool AtTitle;
+        internal bool BusyTitle;
+        internal bool IsEntry;
+        internal bool IsOnline;
+        internal int CreditNow, CreditRemain, CoinToCredit;
+        internal bool CreditFreePlay;
+    }
+
+    internal sealed class RemoteInputPayload
+    {
+        internal int Kind; // 1=Button, 2=Touch, 3=TrackSkip
+        internal int Code;
+        internal int Frames;
+    }
+
+    internal static byte[] CaptureBootSync(int hostX, int hostY, int hostW, int hostH)
+    {
+        var op = Singleton<OperationManager>.Instance;
+        var am = SingletonStateMachine<AmManager, AmManager.EState>.Instance;
+        uint verRaw = am != null ? ((uint)am.VersionNo.majorNo << 16) | ((uint)am.VersionNo.minorNo << 8) | (uint)am.VersionNo.releaseNo : (1u << 16) | (70u << 8);
+
+        var payload = new BootSyncPayload
+        {
+            AuthIsGood = op != null && op.IsAuthGood,
+            ServerUri = SafeRead(() => Auth.GameServerUri, string.Empty),
+            ServerHost = SafeRead(() => Auth.GameServerHost, string.Empty),
+            LocationId = SafeRead(() => Auth.LocationId, 1u),
+            LocationName = SafeRead(() => Auth.LocationName, string.Empty),
+            RegionCode = SafeRead(() => Auth.RegionCode, 1),
+            CountryCode = SafeRead(() => Auth.CountryCode, "JPN"),
+            AuthData = SafeRead(() => Auth.AuthData, string.Empty),
+            Keychip = SafeRead(() => AMDaemon.System.KeychipId.Value, "A63E-01E88888888"),
+            BoardId = SafeRead(() => AMDaemon.System.BoardId.Value, "A63E-01E88888888"),
+            GameId = SafeRead(() => AMDaemon.System.GameId, "SDEZ"),
+            OptionMountRootPath = SafeRead(() => AppImage.OptionMountRootPath, string.Empty),
+            AppVersionRaw = verRaw,
+            NetClientId = NetConfig.ClientId ?? string.Empty,
+            IsOnline = op != null && op.IsAliveServer,
+            WasDownloadSuccessOnce = op != null && op.WasDownloadSuccessOnce,
+            IsAliveAime = op != null && op.IsAliveAime,
+            CreditNow = SafeRead(() => am?.Credit?.NowCredit ?? 0, 0),
+            CreditRemain = SafeRead(() => am?.Credit?.Remain ?? 0, 0),
+            CoinToCredit = SafeRead(() => am?.Credit?.CoinToCredit ?? 1, 1),
+            CreditFreePlay = SafeRead(() => am?.Credit?.IsFreePlay() ?? false, false),
+            OperationData = op != null ? OpDataField?.GetValue(op) as OperationData : null,
+            HostX = hostX, HostY = hostY, HostW = hostW, HostH = hostH
+        };
+        return ObjectGraphCodec.Serialize(payload);
+    }
+
+    internal static BootSyncPayload ApplyBootSync(byte[] bytes)
+    {
+        var p = (BootSyncPayload)ObjectGraphCodec.Deserialize(bytes);
+        var a = SidecarAmDaemonStub.AuthState;
+        a.IsGood = p.AuthIsGood;
+        a.GameServerUri = p.ServerUri ?? string.Empty;
+        a.GameServerHost = p.ServerHost ?? string.Empty;
+        a.LocationId = p.LocationId;
+        a.LocationName = p.LocationName ?? string.Empty;
+        a.RegionCode = p.RegionCode;
+        a.CountryCode = p.CountryCode ?? "JPN";
+        a.AuthData = p.AuthData ?? string.Empty;
+        if (!string.IsNullOrEmpty(p.Keychip)) a.Keychip = p.Keychip;
+        if (!string.IsNullOrEmpty(p.BoardId)) a.BoardId = p.BoardId;
+        if (!string.IsNullOrEmpty(p.GameId)) a.GameId = p.GameId;
+        if (!string.IsNullOrEmpty(p.OptionMountRootPath)) a.OptionMountRootPath = p.OptionMountRootPath;
+        if (p.AppVersionRaw != 0) a.AppVersionRaw = p.AppVersionRaw;
+        if (!string.IsNullOrEmpty(p.NetClientId)) NetConfig.ClientId = p.NetClientId;
+
+        a.IsOnline = p.IsOnline;
+        a.CreditNow = p.CreditNow;
+        a.CreditRemain = p.CreditRemain;
+        a.CoinToCredit = p.CoinToCredit;
+        a.CreditFreePlay = p.CreditFreePlay;
+
+        var op = Singleton<OperationManager>.Instance;
+        if (op != null)
+        {
+            OpAuthGoodField?.SetValue(op, p.AuthIsGood);
+            if (p.OperationData != null)
+            {
+                OpDataField?.SetValue(op, p.OperationData);
+                OpDownloadDataField?.SetValue(op, p.OperationData);
+            }
+            if (op.ShopData != null)
+            {
+                op.ShopData.ShopName = p.LocationName ?? string.Empty;
+                op.ShopData.RegionCode = p.RegionCode;
+                op.ShopData.LocationId = p.LocationId;
+                op.ShopData.CountryCode = p.CountryCode ?? "JPN";
+            }
+            var authObj = OpAuthDataField?.GetValue(op);
+            if (authObj != null && !string.IsNullOrEmpty(p.AuthData))
+                AccessTools.Method(authObj.GetType(), "SetAuthData", [typeof(string)])?.Invoke(authObj, [p.AuthData]);
+
+            var dl = OpDownloaderField?.GetValue(op);
+            if (dl != null)
+            {
+                DlIsOnlineField?.SetValue(dl, p.IsOnline);
+                DlWasSuccessField?.SetValue(dl, p.WasDownloadSuccessOnce);
+            }
+            Singleton<EventManager>.Instance?.UpdateEvent();
+            Singleton<FestaManager>.Instance?.Initalize();
+        }
+        return p;
+    }
+
+    internal static byte[] CaptureSeat(int seat, int hostX, int hostY, int hostW, int hostH)
+    {
+        var udArr = UserDataArrayField?.GetValue(Singleton<UserDataManager>.Instance) as UserData[];
+        var netArr = NetUserDataArrayField?.GetValue(Singleton<NetDataManager>.Instance) as NetUserData[];
+        var loginArr = NetLoginVosField?.GetValue(Singleton<NetDataManager>.Instance) as UserLoginResponseVO[];
+
+        var trackScores = new List<GameScoreList>();
+        if (ScoreListsField?.GetValue(Singleton<GamePlayManager>.Instance) is IList scoreLogs)
+        {
+            foreach (var entry in scoreLogs)
+            {
+                var arr = AccessTools.Field(entry.GetType(), "_score")?.GetValue(entry) as GameScoreList[];
+                trackScores.Add(arr != null && seat < arr.Length ? arr[seat] : null);
+            }
+        }
+
+        var payload = new SeatPayload
+        {
+            UserData = udArr != null && seat < udArr.Length ? udArr[seat] : null,
+            NetUserData = netArr != null && seat < netArr.Length ? netArr[seat] : null,
+            LoginVo = loginArr != null && seat < loginArr.Length ? loginArr[seat] : null,
+            AccessToken = Singleton<OperationManager>.Instance?.GetAccessToken(seat) ?? string.Empty,
+            PlayBaseTime = PlayBaseTimeField != null ? (long)PlayBaseTimeField.GetValue(null) : 0L,
+            GameManagerFields = CaptureGameManager(seat),
+            TrackScores = trackScores,
+            GhostFields = CaptureManagerSeat(Singleton<GhostManager>.Instance, seat),
+            MissionFields = CaptureManagerSeat(Singleton<MissionManager>.Instance, seat),
+            TicketFields = CaptureManagerSeat(Singleton<TicketManager>.Instance, seat),
+            CourseFields = CaptureManagerSeat(Singleton<CourseManager>.Instance, seat),
+            MagicalPassFields = CaptureManagerSeat(Singleton<MagicalPassManager>.Instance, seat),
+            MapMasterFields = CaptureSelectedFields(Singleton<MapMaster>.Instance, MapMasterFields, seat),
+            HostX = hostX, HostY = hostY, HostW = hostW, HostH = hostH
+        };
+        return ObjectGraphCodec.Serialize(payload);
+    }
+
+    internal static SeatPayload ApplySeat(byte[] bytes, int seat, bool overwriteScalars)
+    {
+        var p = (SeatPayload)ObjectGraphCodec.Deserialize(bytes);
+        if (UserDataArrayField?.GetValue(Singleton<UserDataManager>.Instance) is UserData[] udArr && seat < udArr.Length && p.UserData != null)
+            udArr[seat] = p.UserData;
+        if (NetUserDataArrayField?.GetValue(Singleton<NetDataManager>.Instance) is NetUserData[] netArr && seat < netArr.Length && p.NetUserData != null)
+            netArr[seat] = p.NetUserData;
+        if (NetLoginVosField?.GetValue(Singleton<NetDataManager>.Instance) is UserLoginResponseVO[] loginArr && seat < loginArr.Length && p.LoginVo != null)
+            loginArr[seat] = p.LoginVo;
+
+        if (!string.IsNullOrEmpty(p.AccessToken))
+            Singleton<OperationManager>.Instance?.SetAccessToken(seat, p.AccessToken);
+
+        if (overwriteScalars && PlayBaseTimeField != null && p.PlayBaseTime != 0)
+            PlayBaseTimeField.SetValue(null, p.PlayBaseTime);
+
+        RestoreGameManager(p.GameManagerFields, seat, overwriteScalars);
+        RestoreTrackScores(p.TrackScores, seat);
+        RestoreManagerSeat(Singleton<GhostManager>.Instance, p.GhostFields, seat, overwriteScalars);
+        RestoreManagerSeat(Singleton<MissionManager>.Instance, p.MissionFields, seat, overwriteScalars);
+        RestoreManagerSeat(Singleton<TicketManager>.Instance, p.TicketFields, seat, overwriteScalars);
+        RestoreManagerSeat(Singleton<CourseManager>.Instance, p.CourseFields, seat, overwriteScalars);
+        RestoreManagerSeat(Singleton<MagicalPassManager>.Instance, p.MagicalPassFields, seat, overwriteScalars);
+        RestoreSelectedFields(Singleton<MapMaster>.Instance, p.MapMasterFields, seat, overwriteScalars);
+        return p;
+    }
+
+    private static Dictionary<string, object> CaptureGameManager(int seat)
+    {
+        var dict = new Dictionary<string, object>(64, StringComparer.Ordinal);
+        foreach (var f in typeof(GameManager).GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+        {
+            if (f.IsLiteral || f.IsInitOnly || ObjectGraphCodec.IsSkippedType(f.FieldType)) continue;
+            var key = f.Name[0] == '<' ? f.Name.Substring(1, f.Name.IndexOf('>') - 1) : f.Name;
+            if (MachineGameManagerFields.Contains(key)) continue;
+            var val = f.GetValue(null);
+            if (val is Array arr && arr.Rank == 1 && arr.Length >= 2)
+                dict[f.Name] = arr.GetValue(seat);
+            else
+                dict[f.Name] = val;
+        }
+        return dict;
+    }
+
+    private static void RestoreGameManager(Dictionary<string, object> dict, int seat, bool overwriteScalars)
+    {
+        if (dict == null) return;
+        foreach (var f in typeof(GameManager).GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+        {
+            if (f.IsLiteral || f.IsInitOnly || !dict.TryGetValue(f.Name, out var incoming)) continue;
+            var cur = f.GetValue(null);
+            if (cur is Array arr && arr.Rank == 1 && arr.Length >= 2)
+            {
+                var elem = arr.GetType().GetElementType();
+                if (incoming == null || elem.IsInstanceOfType(incoming))
+                    arr.SetValue(incoming, seat);
+            }
+            else if (overwriteScalars)
+            {
+                if (incoming == null || f.FieldType.IsInstanceOfType(incoming))
+                    f.SetValue(null, incoming);
+            }
+            else if (f.Name == "_freedomTime" && GameManager.IsFreedomMode && incoming is long incomingMs && incomingMs > GameManager.GetFreedomModeMSec())
+            {
+                f.SetValue(null, incomingMs);
+            }
+        }
+    }
+
+    private static void RestoreTrackScores(List<GameScoreList> incoming, int seat)
+    {
+        if (incoming == null || ScoreListsField?.GetValue(Singleton<GamePlayManager>.Instance) is not IList scoreLogs) return;
+        var itemType = scoreLogs.GetType().GetGenericArguments()[0];
+        var scoreArrField = AccessTools.Field(itemType, "_score");
+        while (scoreLogs.Count < incoming.Count)
+            scoreLogs.Add(Activator.CreateInstance(itemType));
+        for (var i = 0; i < incoming.Count; i++)
+        {
+            if (incoming[i] == null) continue;
+            if (scoreArrField?.GetValue(scoreLogs[i]) is GameScoreList[] arr && seat < arr.Length)
+                arr[seat] = incoming[i];
+        }
+    }
+
+    private static Dictionary<string, object> CaptureManagerSeat(object mgr, int seat)
+    {
+        if (mgr == null) return null;
+        var dict = new Dictionary<string, object>(16, StringComparer.Ordinal);
+        for (var t = mgr.GetType(); t != null && t != typeof(object); t = t.BaseType)
+        {
+            foreach (var f in t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                if (f.IsStatic || ObjectGraphCodec.IsSkippedType(f.FieldType)) continue;
+                var val = f.GetValue(mgr);
+                if (val is Array arr && arr.Rank == 1 && arr.Length >= 2)
+                    dict[f.Name] = arr.GetValue(seat);
+                else
+                    dict[f.Name] = val;
+            }
+        }
+        return dict;
+    }
+
+    private static void RestoreManagerSeat(object mgr, Dictionary<string, object> dict, int seat, bool overwriteScalars)
+    {
+        if (mgr == null || dict == null) return;
+        for (var t = mgr.GetType(); t != null && t != typeof(object); t = t.BaseType)
+        {
+            foreach (var f in t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                if (f.IsStatic || !dict.TryGetValue(f.Name, out var incoming)) continue;
+                var cur = f.GetValue(mgr);
+                if (cur is Array arr && arr.Rank == 1 && arr.Length >= 2)
+                {
+                    var elem = arr.GetType().GetElementType();
+                    if (incoming == null || elem.IsInstanceOfType(incoming))
+                        arr.SetValue(incoming, seat);
+                }
+                else if (overwriteScalars && (incoming == null || f.FieldType.IsInstanceOfType(incoming)))
+                {
+                    f.SetValue(mgr, incoming);
+                }
+            }
+        }
+    }
+
+    private static Dictionary<string, object> CaptureSelectedFields(object obj, string[] names, int seat)
+    {
+        if (obj == null) return null;
+        var dict = new Dictionary<string, object>(names.Length, StringComparer.Ordinal);
+        foreach (var n in names)
+        {
+            var f = AccessTools.Field(obj.GetType(), n);
+            if (f == null) continue;
+            var val = f.GetValue(obj);
+            if (val is Array arr && arr.Rank == 1 && arr.Length >= 2) dict[n] = arr.GetValue(seat);
+            else dict[n] = val;
+        }
+        return dict;
+    }
+
+    private static void RestoreSelectedFields(object obj, Dictionary<string, object> dict, int seat, bool overwriteScalars)
+    {
+        if (obj == null || dict == null) return;
+        foreach (var kv in dict)
+        {
+            var f = AccessTools.Field(obj.GetType(), kv.Key);
+            if (f == null) continue;
+            var cur = f.GetValue(obj);
+            if (cur is Array arr && arr.Rank == 1 && arr.Length >= 2)
+            {
+                var elem = arr.GetType().GetElementType();
+                if (kv.Value == null || elem.IsInstanceOfType(kv.Value))
+                    arr.SetValue(kv.Value, seat);
+            }
+            else if (overwriteScalars && (kv.Value == null || f.FieldType.IsInstanceOfType(kv.Value)))
+            {
+                f.SetValue(obj, kv.Value);
+            }
+        }
+    }
+
+    private static T SafeRead<T>(Func<T> getter, T fallback)
+    {
+        try { return getter(); }
+        catch { return fallback; }
+    }
+}

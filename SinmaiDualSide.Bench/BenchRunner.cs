@@ -31,6 +31,7 @@ internal static class BenchRunner
         Start2P,
         Drive1P,
         Finish2P,
+        Rejoin1B,
         Done,
     }
 
@@ -64,6 +65,7 @@ internal static class BenchRunner
     private static int _triggerFrame = -1;
     private static int _releaseFrame = -1;
     private static bool _wantSkip2P;
+    private static bool _wantSkip1P;
 
     private static ProcessManager _mgrA;
     private static ProcessManager _mgrB;
@@ -166,6 +168,16 @@ internal static class BenchRunner
 
     private static void AfterGameUpdate()
     {
+        if (_wantSkip1P && DualSideApi.IsDualProcess)
+        {
+            var s0 = Singleton<GamePlayManager>.Instance.GetGameScore(0);
+            if (s0 != null && !s0.IsTrackSkip)
+            {
+                s0.IsTrackSkip = true;
+                _wantSkip1P = false;
+                MelonLogger.Msg("[Bench] 1P IsTrackSkip set");
+            }
+        }
         if (!_wantSkip2P || DualSideApi.CurrentSide != 1) return;
         var score = Singleton<GamePlayManager>.Instance.GetGameScore(1);
         if (score != null && !score.IsTrackSkip)
@@ -217,6 +229,9 @@ internal static class BenchRunner
                 break;
             case Stage.Finish2P:
                 StepFinish2P(now);
+                break;
+            case Stage.Rejoin1B:
+                StepRejoin1B(now);
                 break;
         }
     }
@@ -363,7 +378,14 @@ internal static class BenchRunner
     {
         if (DualSideApi.IsSplit)
         {
-            SetStage(Stage.Start2P, now, "split active");
+            SetStage(Stage.Start2P, now, DualSideApi.IsDualProcess ? "1B dual-process split active" : "split active");
+            _nextActionAt = now + 1.5f;
+            return;
+        }
+
+        if (DualSideApi.IsDualProcess && !DualSideApi.IsSidecarReady)
+        {
+            LogBootOnce("Waiting for Sidecar READY before splitting...");
             _nextActionAt = now + 1.0f;
             return;
         }
@@ -386,7 +408,8 @@ internal static class BenchRunner
 
     private static void StepStart2P(float now)
     {
-        if (IsInGamePlay(_mgrB))
+        var p2Playing = DualSideApi.IsDualProcess ? DualSideApi.PeerInSong : IsInGamePlay(_mgrB);
+        if (p2Playing)
         {
             if (_p2PlaySince < 0f)
             {
@@ -406,6 +429,17 @@ internal static class BenchRunner
             return;
         }
         _p2PlaySince = -1f;
+
+        if (DualSideApi.IsDualProcess)
+        {
+            // PeerPhase == 3 is SidePhase.MusicSelect
+            if (DualSideApi.PeerPhase == 3)
+            {
+                DualSideApi.SendSidecarInput(1, (int)JvsButtonID.Button4_2P, 3);
+                _nextActionAt = now + 0.7f;
+            }
+            return;
+        }
 
         if (FindProcess<MusicSelectProcess>(_mgrB) != null)
         {
@@ -547,6 +581,45 @@ internal static class BenchRunner
 
     private static void StepFinish2P(float now)
     {
+        if (DualSideApi.IsDualProcess)
+        {
+            if (!_p2SkipSent && DualSideApi.PeerPhase == 5)
+            {
+                _p2SkipSent = true;
+                MelonLogger.Msg("[Bench] 2P (Sidecar) requesting track skip -> Result");
+                DualSideApi.SendSidecarInput(3, 0, 1);
+                _nextActionAt = now + 1.5f;
+                return;
+            }
+            if (DualSideApi.PeerPhase == 6)
+            {
+                DualSideApi.SendSidecarInput(1, (int)JvsButtonID.Button4_2P, 3);
+                _nextActionAt = now + 0.65f;
+                return;
+            }
+            if (DualSideApi.PeerPhase == 3 && _p2SkipSent)
+            {
+                if (!DualSideApi.PeerChoosingMusic)
+                {
+                    DualSideApi.SendSidecarInput(1, (int)JvsButtonID.Button4_2P, 3);
+                    _nextActionAt = now + 0.65f;
+                    return;
+                }
+                if (_p2PostScrolls < 3)
+                {
+                    _p2PostScrolls++;
+                    MelonLogger.Msg($"[Bench] 2P (Sidecar) post-result scroll {_p2PostScrolls}/3");
+                    DualSideApi.SendSidecarInput(1, (int)JvsButtonID.Button3_2P, 3);
+                    _nextActionAt = now + 0.55f;
+                    return;
+                }
+                _wantSkip1P = true;
+                SetStage(Stage.Rejoin1B, now, "2P back at MusicSelect -> skipping 1P to test 1B Rejoin");
+                return;
+            }
+            return;
+        }
+
         if (!_p2SkipSent && FindProcess<GameProcess>(_mgrB) != null)
         {
             _p2SkipSent = true;
@@ -581,6 +654,46 @@ internal static class BenchRunner
                 return;
             }
             Finish();
+        }
+    }
+
+    private static void StepRejoin1B(float now)
+    {
+        if (!DualSideApi.IsSplit)
+        {
+            var mspRejoined = FindProcess<MusicSelectProcess>(_mgrA);
+            if (mspRejoined != null && IsMusicSelectReady(mspRejoined, 0, out _) && IsMusicSelectReady(mspRejoined, 1, out _))
+            {
+                var u0 = Singleton<UserDataManager>.Instance.GetUserData(0);
+                var u1 = Singleton<UserDataManager>.Instance.GetUserData(1);
+                MelonLogger.Msg($"[Bench] 1B REJOIN VERIFIED! track={GameManager.MusicTrackNumber} 1P={u0?.IsEntry} 2P={u1?.IsEntry}");
+                Finish();
+            }
+            return;
+        }
+
+        if (FindProcess<ResultProcess>(_mgrA) != null)
+        {
+            PulseButtons(3, JvsButtonID.Button4_1P);
+            _nextActionAt = now + 0.6f;
+            return;
+        }
+
+        var msp = FindProcess<MusicSelectProcess>(_mgrA);
+        if (msp != null && IsMusicSelectReady(msp, 0, out var p0))
+        {
+            if (p0 == Page.Genre)
+            {
+                PulseButtons(3, JvsButtonID.Button4_1P);
+                _nextActionAt = now + 0.6f;
+                return;
+            }
+            if (p0 == Page.Music && DualSideApi.PeerChoosingMusic)
+            {
+                MelonLogger.Msg("[Bench] Both at Track 2 MusicSelect -> touching E5 to Rejoin");
+                PulseTouch(0, Area.E5);
+                _nextActionAt = now + 1.5f;
+            }
         }
     }
 

@@ -11,6 +11,7 @@ using Monitor.Game;
 using Monitor.MusicSelect.ChainList;
 using Process;
 using SinmaiDualSide.Core;
+using SinmaiDualSide.Sidecar;
 using UI.DaisyChainList;
 using Type = System.Type;
 
@@ -140,11 +141,11 @@ internal static class StallProbe
         var now = Stopwatch.GetTimestamp();
         int gc0 = GC.CollectionCount(0), gc2 = GC.CollectionCount(2);
 
-        if (_frameStartTicks != 0 && DualSideRuntime.Seeded)
+        if (_frameStartTicks != 0 && DualProcessHost.IsSplit)
         {
             var frameMs = (now - _frameStartTicks) * MsPerTick;
             var rootMs = _rootTrackedTicks * MsPerTick;
-            if (frameMs >= _reportThresholdMs && (DualSideRuntime.InSong(0) || DualSideRuntime.InSong(1) || rootMs >= _reportThresholdMs))
+            if (frameMs >= _reportThresholdMs && (DualSideRuntime.InSong(0) || rootMs >= _reportThresholdMs))
                 FlushReport(frameMs, rootMs, gc0 - _frameGc0, gc2 - _frameGc2);
         }
 
@@ -161,12 +162,12 @@ internal static class StallProbe
 
     private static void Enter(MethodBase __originalMethod, out int __state)
     {
-        if (!DualSideRuntime.Seeded || !MethodIds.TryGetValue(__originalMethod, out var id) || _depth >= Stack.Length)
+        if (!DualProcessHost.IsSplit || !MethodIds.TryGetValue(__originalMethod, out var id) || _depth >= Stack.Length)
         {
             __state = -1;
             return;
         }
-        if (DualSideRuntime.Current >= 0) _lastTriggerSide = DualSideRuntime.Current;
+        _lastTriggerSide = SidecarRole.IsSidecar ? 1 : 0;
         __state = _depth;
         Stack[_depth++] = new StackFrame { Id = id, StartTicks = Stopwatch.GetTimestamp(), ChildTicks = 0 };
     }
