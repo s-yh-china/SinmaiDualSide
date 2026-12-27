@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
@@ -10,6 +9,7 @@ using Manager;
 using Monitor;
 using Process;
 using Process.AdvertiseCommercial;
+using SinmaiDualSide.Audio;
 using SinmaiDualSide.Core;
 using SinmaiDualSide.Diagnostics;
 using UnityEngine;
@@ -24,14 +24,6 @@ namespace SinmaiDualSide.Sidecar;
 [SuppressMessage("ReSharper", "RedundantAssignment")]
 internal static class SidecarSession
 {
-    private const int SpeakerLeft = 4, HeadphoneLeft = 2;
-
-    private static readonly AccessTools.FieldRef<ProcessManager, LinkedList<ProcessManager.ProcessControle>> ProcessList =
-        AccessTools.FieldRefAccess<ProcessManager, LinkedList<ProcessManager.ProcessControle>>("_processList");
-    private static readonly FieldInfo MainSeqField = AccessTools.Field(typeof(MusicSelectProcess), "_mainSequence");
-    private static readonly FieldInfo SubSeqField = AccessTools.Field(typeof(MusicSelectProcess), "_currentPlayerSubSequence");
-    private static readonly FieldInfo GameSeqField = AccessTools.Field(typeof(GameProcess), "_sequence");
-
     private static SidecarIpcLink _link;
     private static ProcessDataContainer _box;
     private static bool _isReady;
@@ -58,6 +50,7 @@ internal static class SidecarSession
         GameDiagnostics.Install(h);
         FreedomForTwo.Install(h);
         SideChoice.Install(h);
+        SideSound.Install(h);
 
         // Fix SDEZ 1.70+ sub-monitor ScreenClipSetter: in a right-half Sidecar window, 2P passes minX=0.5..maxX=1.0
         // which would clip the left half of the sub-monitor to a black block; expand it to full [0..1].
@@ -70,23 +63,8 @@ internal static class SidecarSession
         if (tapSetup != null)
             h.Patch(tapSetup, postfix: new HarmonyMethod(typeof(SidecarSession), nameof(FixHanabiParticles)));
 
-        // Mute Left speaker/headphone channels in Sidecar so 2P audio never bleeds into 1P side.
-        h.Patch(AccessTools.Method(typeof(SoundCtrl), "Play", [typeof(SoundCtrl.PlaySetting)]),
-            prefix: new HarmonyMethod(typeof(SidecarSession), nameof(OnSoundPlay)));
-        h.Patch(AccessTools.Method(typeof(SoundCtrl), "SetHeadPhoneVolume"),
-            prefix: new HarmonyMethod(typeof(SidecarSession), nameof(OnlyRightHeadphone)));
-        h.Patch(AccessTools.Method(typeof(SoundManager), nameof(SoundManager.Play)),
-            prefix: new HarmonyMethod(typeof(SidecarSession), nameof(OnSoundManagerPlay)));
-        foreach (var name in new[] { nameof(SoundManager.PlayBGM), nameof(SoundManager.StopBGM), nameof(SoundManager.SetVoiceCue), nameof(SoundManager.SetPartnerVoiceCue) })
-            h.Patch(AccessTools.Method(typeof(SoundManager), name),
-                prefix: new HarmonyMethod(typeof(SidecarSession), nameof(OnSoundTarget)));
-
         // Block 1P LED writes and webcam inside Sidecar (prevent 3102 camera stall/error).
-        foreach (var name in new[]
-        {
-            "SetColor", "SetColorFet", "SetColorMultiFet", "SetColorFetAutoFade", "SetColorMulti", "SetColorMultiFade",
-            "SetColorMultiAutoFade", "SetColorSwitch", "ButtonLedReset", "SetColorButton", "SetColorButtonPressed", "SetColorUpdate", "SetLedAllOff"
-        })
+        foreach (var name in GameHandles.LedBoardMethods)
         {
             var m = AccessTools.Method(typeof(Mecha.Bd15070_4IF), name);
             if (m != null) h.Patch(m, prefix: new HarmonyMethod(typeof(SidecarSession), nameof(OnlySeat1Led)));
@@ -146,9 +124,7 @@ internal static class SidecarSession
             return;
         }
 
-        var selfInSong = SidePhaseTracker.PhaseOf(1) == DualSidePhase.Game
-            && UnityEngine.Scripting.GarbageCollector.GCMode == UnityEngine.Scripting.GarbageCollector.Mode.Disabled;
-        SidecarWindow.UpdateSchedulingPriority(selfInSong, PeerState?.InSong ?? false);
+        SidecarWindow.UpdateSchedulingPriority(GameHandles.IsInSong(1), PeerState?.InSong ?? false);
         GameDiagnostics.RecordFrame(Time.unscaledDeltaTime * 1000f);
         SideChoice.FrameSidecar(_box, PeerState);
 
@@ -267,10 +243,10 @@ internal static class SidecarSession
 
         var seat = SideSnapshot.ApplySeat(seatBytes, seat: 1, overwriteScalars: true);
         UpdateHostRect(seat.HostX, seat.HostY, seat.HostW, seat.HostH);
-        EmptySeat(0);
+        GameHandles.EmptySeat(0);
 
         Singleton<NotesListManager>.Instance.CreateScore();
-        ConfigureRightOnlyAudio();
+        SideSound.Split(true);
 
         var pm = _box.processManager;
         pm.AddProcess(new CommonProcess(_box), 10);
@@ -311,8 +287,8 @@ internal static class SidecarSession
         PublicPeerState = null;
         SoundManager.StopAll();
         ClearActiveProcesses();
-        EmptySeat(0);
-        EmptySeat(1);
+        GameHandles.EmptySeat(0);
+        GameHandles.EmptySeat(1);
         SidePhaseTracker.ResetSide(1);
         HideOverlay();
         Application.targetFrameRate = 10;
@@ -324,7 +300,7 @@ internal static class SidecarSession
     private static void ClearActiveProcesses()
     {
         if (_box?.processManager == null) return;
-        var list = ProcessList(_box.processManager);
+        var list = GameHandles.ProcessList(_box.processManager);
         if (list == null) return;
         var toRelease = new List<ProcessBase>();
         foreach (var ctrl in list)
@@ -338,64 +314,6 @@ internal static class SidecarSession
             try { _box.processManager.ReleaseProcess(proc); }
             catch (Exception ex) { SidecarRole.Warn($"ReleaseProcess {proc.GetType().Name}: {ex.Message}"); }
         }
-    }
-
-    private static void EmptySeat(int seat)
-    {
-        var user = Singleton<UserDataManager>.Instance.GetUserData(seat);
-        if (user == null) return;
-        user.SetEntry(false);
-        user.Initialize();
-        Singleton<UserDataManager>.Instance.SetDefault(seat);
-        Singleton<NetDataManager>.Instance.GetNetUserData(seat)?.Clear();
-    }
-
-    private static void ConfigureRightOnlyAudio()
-    {
-        try
-        {
-            var ctrl = Singleton<SoundCtrl>.Instance;
-            var players = (IDictionary)AccessTools.Field(typeof(SoundCtrl), "_players")?.GetValue(ctrl);
-            if (players == null) return;
-            const int music = (int)SoundManager.PlayerID.Music;
-            if (players.Contains(music))
-            {
-                var musicObj = players[music];
-                var targetEnum = AccessTools.Field(musicObj.GetType(), "TargetID").FieldType;
-                AccessTools.Method(musicObj.GetType(), "SetTarget")?.Invoke(musicObj, [Enum.Parse(targetEnum, "Right")]);
-            }
-            foreach (DictionaryEntry de in players)
-            {
-                var id = (int)de.Key;
-                ctrl.SetAisac(id, SpeakerLeft, 0f);
-                ctrl.SetAisac(id, HeadphoneLeft, 0f);
-            }
-        }
-        catch (Exception ex) { SidecarRole.Warn($"ConfigureRightOnlyAudio failed: {ex.Message}"); }
-    }
-
-    private static bool OnSoundManagerPlay(SoundManager.PlayerID playerID, ref int target)
-    {
-        if (target == 2) target = 1;
-        if (target == 0) return false;
-        return playerID < SoundManager.PlayerID.Sound_Sepalate_Left || playerID >= SoundManager.PlayerID.Sound_Sepalate_Right;
-    }
-
-    private static bool OnSoundTarget(ref int target)
-    {
-        if (target == 2) target = 1;
-        return target == 1;
-    }
-
-    private static bool OnlyRightHeadphone(int targerID) => targerID == 1;
-
-    private static bool OnSoundPlay(SoundCtrl __instance, SoundCtrl.PlaySetting setting)
-    {
-        if (setting.SpekerTarget == 0) return false;
-        if (setting.SpekerTarget == 2) setting.SpekerTarget = 1;
-        __instance.SetAisac(setting.PlayerID, SpeakerLeft, 0f);
-        __instance.SetAisac(setting.PlayerID, HeadphoneLeft, 0f);
-        return true;
     }
 
     private static void FixSubMonitorClipX(ref float minX, ref float maxX)
@@ -450,16 +368,16 @@ internal static class SidecarSession
 
     private static bool IsMusicSelectVisible()
     {
-        var list = ProcessList(_box.processManager);
+        var list = GameHandles.ProcessList(_box.processManager);
         foreach (var ctrl in list)
             if (ctrl.State == ProcessManager.ProcessState.Update && ctrl.Process is MusicSelectProcess msp)
-                return MainSeqField?.GetValue(msp)?.ToString() == "Update";
+                return GameHandles.MusicMainSeq.GetValue(msp)?.ToString() == "Update";
         return false;
     }
 
     private static bool IsAtTitle()
     {
-        var list = ProcessList(_box.processManager);
+        var list = GameHandles.ProcessList(_box.processManager);
         foreach (var ctrl in list)
         {
             if (ctrl.State == ProcessManager.ProcessState.Released) continue;
@@ -470,7 +388,7 @@ internal static class SidecarSession
 
     private static void SendHeartbeat()
     {
-        var list = ProcessList(_box.processManager);
+        var list = GameHandles.ProcessList(_box.processManager);
         MusicSelectProcess msp = null;
         GameProcess gp = null;
         var atTitle = false;
@@ -485,13 +403,13 @@ internal static class SidecarSession
         }
 
         var choosing = false;
-        if (msp != null && MainSeqField?.GetValue(msp)?.ToString() == "Update")
+        if (msp != null && GameHandles.MusicMainSeq.GetValue(msp)?.ToString() == "Update")
         {
-            var pages = (MusicSelectProcess.SubSequence[])SubSeqField.GetValue(msp);
+            var pages = (MusicSelectProcess.SubSequence[])GameHandles.MusicSubSeq.GetValue(msp);
             choosing = pages[1] is MusicSelectProcess.SubSequence.Music or MusicSelectProcess.SubSequence.Genre && !msp.IsInputLocking(1);
         }
 
-        var inSong = gp != null && GameSeqField?.GetValue(gp)?.ToString() == "Play";
+        var inSong = gp != null && GameHandles.GameSeq?.GetValue(gp)?.ToString() == "Play";
         var hb = new SideSnapshot.HeartbeatPayload
         {
             Phase = (int)SidePhaseTracker.PhaseOf(1),

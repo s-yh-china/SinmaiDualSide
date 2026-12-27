@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using AMDaemon;
-using HarmonyLib;
 using MAI2.Util;
 using Manager;
 using MelonLoader;
@@ -19,11 +18,6 @@ namespace SinmaiDualSide.Sidecar;
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class DualProcessHost
 {
-    private static readonly AccessTools.FieldRef<ProcessManager, LinkedList<ProcessManager.ProcessControle>> ProcessList =
-        AccessTools.FieldRefAccess<ProcessManager, LinkedList<ProcessManager.ProcessControle>>("_processList");
-    private static readonly FieldInfo MainSeqField = AccessTools.Field(typeof(MusicSelectProcess), "_mainSequence");
-    private static readonly FieldInfo SubSeqField = AccessTools.Field(typeof(MusicSelectProcess), "_currentPlayerSubSequence");
-
     private static SidecarIpcLink _link;
     private static System.Diagnostics.Process _sidecarProc;
     private static bool _sidecarExitLogged;
@@ -112,7 +106,7 @@ internal static class DualProcessHost
         catch { /* ignore */ }
         SideInput.SetMaskSeat1(true);
 
-        EmptySeat(1);
+        GameHandles.EmptySeat(1);
         Tell(_boxA, ProcessType.CommonProcess, 20000);
         Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);
 
@@ -176,8 +170,7 @@ internal static class DualProcessHost
             MelonLogger.Msg($"[DualSide] Sent BootSync ({bootBytes.Length} B, rightRect={_lastRect.Left},{_lastRect.Top} {_lastRect.Width}x{_lastRect.Height})");
         }
 
-        SidecarWindow.UpdateSchedulingPriority(SidePhaseTracker.PhaseOf(0) == DualSidePhase.Game && UnityEngine.Scripting.GarbageCollector.GCMode == UnityEngine.Scripting.GarbageCollector.Mode.Disabled,
-            PeerState?.InSong ?? false);
+        SidecarWindow.UpdateSchedulingPriority(GameHandles.IsInSong(0), PeerState?.InSong ?? false);
         var now = Time.unscaledTime;
         if (IsSplit && now >= _nextRectSyncAt)
         {
@@ -311,7 +304,7 @@ internal static class DualProcessHost
             }
         }
         _hiddenA = null;
-        if (!withCredit) EmptySeat(1);
+        if (!withCredit) GameHandles.EmptySeat(1);
         if (wasSplit) DualSideApi.RaiseSplitExited(reason);
     }
 
@@ -320,12 +313,12 @@ internal static class DualProcessHost
         var choosing = false;
         if (_boxA?.processManager != null)
         {
-            foreach (var ctrl in ProcessList(_boxA.processManager))
+            foreach (var ctrl in GameHandles.ProcessList(_boxA.processManager))
             {
                 if (ctrl.State == ProcessManager.ProcessState.Update && ctrl.Process is MusicSelectProcess msp
-                    && MainSeqField?.GetValue(msp)?.ToString() == "Update")
+                    && GameHandles.MusicMainSeq.GetValue(msp)?.ToString() == "Update")
                 {
-                    var pages = (MusicSelectProcess.SubSequence[])SubSeqField.GetValue(msp);
+                    var pages = (MusicSelectProcess.SubSequence[])GameHandles.MusicSubSeq.GetValue(msp);
                     choosing = pages[0] is MusicSelectProcess.SubSequence.Music or MusicSelectProcess.SubSequence.Genre && !msp.IsInputLocking(0);
                     break;
                 }
@@ -340,7 +333,7 @@ internal static class DualProcessHost
             ScoreListCount = Singleton<GamePlayManager>.Instance.GetScoreListCount(),
             MaxTrackCount = GameManager.GetMaxTrackCount(),
             FreedomMs = GameManager.IsFreedomMode ? GameManager.GetFreedomModeMSec() : 0L,
-            InSong = SidePhaseTracker.PhaseOf(0) == DualSidePhase.Game && UnityEngine.Scripting.GarbageCollector.GCMode == UnityEngine.Scripting.GarbageCollector.Mode.Disabled,
+            InSong = GameHandles.IsInSong(0),
             ChoosingMusic = choosing,
             IsEntry = Singleton<UserDataManager>.Instance.GetUserData(0)?.IsEntry ?? false,
             IsOnline = op is { IsAliveServer: true },
@@ -471,7 +464,7 @@ internal static class DualProcessHost
                     // (Unity 2018.4's Mono Directory.Delete throws UnauthorizedAccessException on junctions).
                     if (!SidecarWindow.TryRemoveEmptyOrJunctionDir(dir))
                         Directory.Delete(dir, recursive: false);
-                    MelonLogger.Msg($"[DualSide] Replaced legacy junction with isolated whitelist dir: {dir}");
+                    MelonLogger.Msg($"[DualSide] Replaced legacy junction with isolated dir: {dir}");
                 }
             }
             Directory.CreateDirectory(dir);
@@ -519,16 +512,6 @@ internal static class DualProcessHost
         spot.localRotation = real.localRotation;
         spot.localScale = Vector3.zero;
         return spot;
-    }
-
-    private static void EmptySeat(int seat)
-    {
-        var user = Singleton<UserDataManager>.Instance.GetUserData(seat);
-        if (user == null) return;
-        user.SetEntry(false);
-        user.Initialize();
-        Singleton<UserDataManager>.Instance.SetDefault(seat);
-        Singleton<NetDataManager>.Instance.GetNetUserData(seat)?.Clear();
     }
 
     private static void Tell(ProcessDataContainer box, ProcessType to, int what, params object[] args) =>

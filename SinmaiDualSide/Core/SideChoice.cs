@@ -24,9 +24,7 @@ internal static class SideChoice
 
     private static readonly Area[] Touch = [Area.E5, Area.D5];
 
-    private static readonly AccessTools.FieldRef<ProcessManager, LinkedList<ProcessManager.ProcessControle>> Running =
-        AccessTools.FieldRefAccess<ProcessManager, LinkedList<ProcessManager.ProcessControle>>("_processList");
-    private static readonly FieldInfo Stage = Need("_mainSequence"), Pages = Need("_currentPlayerSubSequence"), Extra = Need("_extraSlotFlag"),
+    private static readonly FieldInfo Extra = Need("_extraSlotFlag"),
         SongSort = Need("_musicSortSetting"), PlayStatus = Need("_playStatusSetting"), Curtains = AccessTools.Field(typeof(FadeProcess), "fadeObject");
     private static readonly MethodInfo Category = AccessTools.Method(typeof(MusicSelectProcess), "GetSelectCategoryID") ?? throw new MissingMethodException("GetSelectCategoryID");
 
@@ -76,12 +74,7 @@ internal static class SideChoice
 
         var select = Select(boxA);
         var here = _sameCredit && select != null && Choosing(select, 0);
-        var peerChoosing = peer is { ChoosingMusic: true };
-        var hostTracks = LocalTracks();
-        var peerTracks = peer != null ? $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}" : string.Empty;
-        var both = here && peerChoosing;
-        var even = both && hostTracks == peerTracks;
-        var offer = !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
+        var offer = ResolveSplitOffer(here, peer, out var even);
         Show(0, select, offer);
 
         if (!here || _curtain != null || !Touched(0)) return;
@@ -115,12 +108,7 @@ internal static class SideChoice
     {
         var select = Select(boxB);
         var here = select != null && Choosing(select, 1);
-        var peerChoosing = peer is { ChoosingMusic: true };
-        var myTracks = LocalTracks();
-        var peerTracks = peer != null ? $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}" : string.Empty;
-        var both = here && peerChoosing;
-        var even = both && myTracks == peerTracks;
-        var offer = !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
+        var offer = ResolveSplitOffer(here, peer, out var even);
         Show(1, select, offer);
 
         if (!here || _curtain != null || !Touched(1)) return;
@@ -128,6 +116,15 @@ internal static class SideChoice
         if (!even) return;
         KeepPlace(select);
         SidecarSession.RequestRejoin();
+    }
+
+    private static Offer ResolveSplitOffer(bool here, SideSnapshot.HeartbeatPayload peer, out bool even)
+    {
+        var peerChoosing = peer is { ChoosingMusic: true };
+        var peerTracks = peer != null ? $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}" : string.Empty;
+        var both = here && peerChoosing;
+        even = both && LocalTracks() == peerTracks;
+        return !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
     }
 
     private static void Together(ProcessDataContainer box)
@@ -158,23 +155,23 @@ internal static class SideChoice
     private static MusicSelectProcess Select(ProcessDataContainer box)
     {
         if (box?.processManager == null) return null;
-        foreach (var step in Running(box.processManager))
+        foreach (var step in GameHandles.ProcessList(box.processManager))
             if (step.State == ProcessManager.ProcessState.Update && step.Process is MusicSelectProcess select)
-                return Stage.GetValue(select).ToString() == "Update" ? select : null;
+                return GameHandles.MusicMainSeq.GetValue(select).ToString() == "Update" ? select : null;
         return null;
     }
 
     private static bool Choosing(MusicSelectProcess select, int player)
     {
-        var page = ((Page[])Pages.GetValue(select))[player];
+        var page = ((Page[])GameHandles.MusicSubSeq.GetValue(select))[player];
         return page is Page.Music or Page.Genre && !select.IsInputLocking(player);
     }
 
     private static bool AtTitle(ProcessDataContainer box, out bool busy)
     {
-        var title = Running(box.processManager).Count == 0;
+        var title = GameHandles.ProcessList(box.processManager).Count == 0;
         busy = false;
-        foreach (var step in Running(box.processManager))
+        foreach (var step in GameHandles.ProcessList(box.processManager))
         {
             if (step.State == ProcessManager.ProcessState.Released) continue;
             switch (step.Process)
@@ -205,7 +202,7 @@ internal static class SideChoice
         box.processManager.SetVisibleTimers(false);
         SoundManager.PreviewEnd();
         SoundManager.StopBGM(2);
-        Stage.SetValue(select, Enum.Parse(Stage.FieldType, "Release"));
+        GameHandles.MusicMainSeq.SetValue(select, Enum.Parse(GameHandles.MusicMainSeq.FieldType, "Release"));
         var curtain = goesOn ? new FadeProcess(box, select, new MusicSelectProcess(box)) : new FadeProcess(box, select);
         box.processManager.AddProcess(curtain);
         return curtain;

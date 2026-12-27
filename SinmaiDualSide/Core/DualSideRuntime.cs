@@ -10,7 +10,6 @@ using SinmaiDualSide.Audio;
 using SinmaiDualSide.Diagnostics;
 using SinmaiDualSide.Sidecar;
 using UnityEngine;
-using UnityEngine.Scripting;
 using Type = System.Type;
 
 namespace SinmaiDualSide.Core;
@@ -54,12 +53,7 @@ internal static class DualSideRuntime
             AccessTools.Method(type, name, args) ?? throw new MissingMethodException(type.Name, name);
     }
 
-    internal static bool InSong(int side)
-    {
-        if (SidecarRole.IsSidecar)
-            return side == 1 && SidePhaseTracker.PhaseOf(1) == DualSidePhase.Game && GarbageCollector.GCMode == GarbageCollector.Mode.Disabled;
-        return side == 0 && DualProcessHost.IsSplit && SidePhaseTracker.PhaseOf(0) == DualSidePhase.Game && GarbageCollector.GCMode == GarbageCollector.Mode.Disabled;
-    }
+    internal static bool InSong(int side) => GameHandles.IsInSong(side);
 
     private static void ShowBoth()
     {

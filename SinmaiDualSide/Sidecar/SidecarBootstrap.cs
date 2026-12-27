@@ -165,12 +165,8 @@ internal static class SidecarBootstrap
             Singleton<CollectionAchieve>.Instance.Configure();
             Singleton<MapMaster>.Instance.Initialize();
             TimeManager.MarkGameStartTime();
-            Singleton<EventManager>.Instance.UpdateEvent();
-            Singleton<CollectionAchieve>.Instance.Initialize();
-            Singleton<SpecialEffectManager>.Instance.Initialize();
-            Singleton<MusicRankingManager>.Instance.Initialize();
+            SideSnapshot.RefreshOperationManagers(includeScoreRanking: false);
             Singleton<DataManager>.Instance.LoadDLMusicScore();
-            Singleton<FestaManager>.Instance.Initalize();
             GameManager.Initialize();
             GameManager.IsInitializeEnd = true;
             GameManager.IsGameProcMode = true;

@@ -69,11 +69,7 @@ internal static class SideInput
         foreach (var name in new[] { "IsMoveLr", "IsMoveRl" })
             h.Patch(Need(slide, name), prefix: new HarmonyMethod(typeof(SideInput), nameof(OwnSlide)));
 
-        foreach (var name in new[]
-        {
-            "SetColor", "SetColorFet", "SetColorMultiFet", "SetColorFetAutoFade", "SetColorMulti", "SetColorMultiFade",
-            "SetColorMultiAutoFade", "SetColorSwitch", "ButtonLedReset", "SetColorButton", "SetColorButtonPressed", "SetColorUpdate", "SetLedAllOff"
-        })
+        foreach (var name in GameHandles.LedBoardMethods)
             h.Patch(Need(typeof(Bd15070_4IF), name), prefix: new HarmonyMethod(typeof(SideInput), nameof(OwnBoard)));
         foreach (var name in new[] { "SetPwmOutput", "SetPwmAutoFade" })
             h.Patch(Need(typeof(Jvs), name), prefix: new HarmonyMethod(typeof(SideInput), nameof(OwnLamp)));

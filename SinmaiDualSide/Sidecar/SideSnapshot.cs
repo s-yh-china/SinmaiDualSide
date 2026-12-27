@@ -197,14 +197,23 @@ internal static class SideSnapshot
                 DlIsOnlineField?.SetValue(dl, p.IsOnline);
                 DlWasSuccessField?.SetValue(dl, p.WasDownloadSuccessOnce);
             }
-            Singleton<EventManager>.Instance?.UpdateEvent();
-            Singleton<FestaManager>.Instance?.Initalize();
-            Singleton<CollectionAchieve>.Instance?.Initialize();
-            Singleton<MusicRankingManager>.Instance?.Initialize();
+            RefreshOperationManagers(includeScoreRanking: true);
+        }
+        return p;
+    }
+
+    internal static void RefreshOperationManagers(bool includeScoreRanking)
+    {
+        Singleton<EventManager>.Instance?.UpdateEvent();
+        Singleton<FestaManager>.Instance?.Initalize();
+        Singleton<CollectionAchieve>.Instance?.Initialize();
+        Singleton<SpecialEffectManager>.Instance?.Initialize();
+        Singleton<MusicRankingManager>.Instance?.Initialize();
+        if (includeScoreRanking)
+        {
             try { Singleton<ScoreRankingManager>.Instance?.UpdateData(); }
             catch (Exception ex) { SidecarRole.Warn($"ScoreRankingManager.UpdateData skipped: {ex.Message}"); }
         }
-        return p;
     }
 
     internal static byte[] CaptureSeat(int seat, int hostX, int hostY, int hostW, int hostH)
