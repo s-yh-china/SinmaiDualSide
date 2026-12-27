@@ -39,6 +39,7 @@ internal static class SidecarBootstrap
 
     private static void BeforeAwake()
     {
+        Application.runInBackground = true;
         if (!SidecarRole.StartVisible)
         {
             SidecarWindow.ApplyOverlayStyle();

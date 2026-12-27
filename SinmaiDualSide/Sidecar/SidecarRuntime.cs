@@ -5,6 +5,7 @@ internal static class SidecarRuntime
 {
     internal static void InstallSidecar(HarmonyLib.Harmony h)
     {
+        SidecarCompatFixes.Install(h);
         SidecarAmDaemonStub.Install(h);
         SidecarSession.Install(h);
         SidecarBootstrap.Install(h);

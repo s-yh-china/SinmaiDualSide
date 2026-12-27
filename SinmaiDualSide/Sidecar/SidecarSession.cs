@@ -36,6 +36,7 @@ internal static class SidecarSession
 
     private static SidecarIpcLink _link;
     private static ProcessDataContainer _box;
+    private static bool _isReady;
     private static bool _active;
     private static bool _waitingFirstFrame;
     private static bool _windowVisible;
@@ -50,6 +51,8 @@ internal static class SidecarSession
     private static bool _wantTrackSkip;
 
     internal static SideSnapshot.HeartbeatPayload PeerState { get; private set; }
+    internal static DualSidePeerState PublicPeerState { get; private set; }
+    internal static bool IsReady => _isReady && (_link?.IsConnected ?? false);
     internal static bool IsSessionActive => _active;
 
     internal static void Install(HarmonyLib.Harmony h)
@@ -139,7 +142,7 @@ internal static class SidecarSession
             return;
         }
 
-        var selfInSong = SidePhaseTracker.PhaseOf(1) == SidePhase.Game
+        var selfInSong = SidePhaseTracker.PhaseOf(1) == DualSidePhase.Game
             && UnityEngine.Scripting.GarbageCollector.GCMode == UnityEngine.Scripting.GarbageCollector.Mode.Disabled;
         SidecarWindow.UpdateSchedulingPriority(selfInSong, PeerState?.InSong ?? false);
         GameDiagnostics.RecordFrame(Time.unscaledDeltaTime * 1000f);
@@ -157,7 +160,7 @@ internal static class SidecarSession
         if (!_waitingFirstFrame && IsAtTitle())
         {
             SidecarRole.Log("2P credit reached title -> ending Sidecar session");
-            EndSessionToStandby(notifyEnded: true);
+            EndSessionToStandby(notifyEnded: true, DualSideSplitExitReason.SideEnded);
             return;
         }
 
@@ -175,6 +178,13 @@ internal static class SidecarSession
         _link.Send(IpcMsgType.RejoinRequest);
     }
 
+    internal static bool SendModMessage(byte[] frame)
+    {
+        if (_link == null || !_link.IsConnected) return false;
+        _link.Send(IpcMsgType.ModMessage, frame);
+        return true;
+    }
+
     private static void HandlePacket(IpcPacket pkt)
     {
         try
@@ -185,7 +195,10 @@ internal static class SidecarSession
                 {
                     var boot = SideSnapshot.ApplyBootSync(pkt.Payload);
                     UpdateHostRect(boot.HostX, boot.HostY, boot.HostW, boot.HostH);
+                    var wasReady = _isReady;
+                    _isReady = true;
                     SidecarRole.Log($"BootSync applied (authGood={boot.AuthIsGood}, online={boot.IsOnline}, rect={_hostX},{_hostY} {_hostW}x{_hostH})");
+                    if (!wasReady) DualSideApi.RaiseSidecarReady();
                     break;
                 }
                 case IpcMsgType.WindowSync:
@@ -210,6 +223,7 @@ internal static class SidecarSession
 
                 case IpcMsgType.Heartbeat:
                     PeerState = ObjectGraphCodec.Deserialize(pkt.Payload) as SideSnapshot.HeartbeatPayload;
+                    PublicPeerState = PeerState != null ? new DualSidePeerState(PeerState) : null;
                     if (PeerState != null)
                     {
                         var a = SidecarAmDaemonStub.AuthState;
@@ -223,6 +237,10 @@ internal static class SidecarSession
 
                 case IpcMsgType.RemoteInput:
                     ApplyRemoteInput(ObjectGraphCodec.Deserialize(pkt.Payload) as SideSnapshot.RemoteInputPayload);
+                    break;
+
+                case IpcMsgType.ModMessage:
+                    DualSideApi.DispatchModMessage(pkt.Payload);
                     break;
 
                 case IpcMsgType.Shutdown:
@@ -266,6 +284,7 @@ internal static class SidecarSession
         _wantTrackSkip = false;
         _nextHeartbeatAt = 0f;
         SidecarRole.Log($"BeginSession initialized in {sw.ElapsedMilliseconds}ms (track={GameManager.MusicTrackNumber}, user={Singleton<UserDataManager>.Instance.GetUserData(1)?.Detail?.UserName})");
+        DualSideApi.RaiseSplitEntered();
     }
 
     private static void CompleteRejoinToHost()
@@ -275,14 +294,17 @@ internal static class SidecarSession
         var bytes = SideSnapshot.CaptureSeat(1, _hostX, _hostY, _hostW, _hostH);
         _link?.Send(IpcMsgType.RejoinPayload, bytes);
         SidecarRole.Log($"RejoinPayload captured & sent ({bytes.Length} B in {sw.ElapsedMilliseconds}ms)");
-        EndSessionToStandby(notifyEnded: false);
+        EndSessionToStandby(notifyEnded: false, DualSideSplitExitReason.Rejoined);
     }
 
-    private static void EndSessionToStandby(bool notifyEnded)
+    private static void EndSessionToStandby(bool notifyEnded, DualSideSplitExitReason reason)
     {
+        var wasActive = _active;
         _active = false;
         _waitingFirstFrame = false;
         _wantTrackSkip = false;
+        PeerState = null;
+        PublicPeerState = null;
         SoundManager.StopAll();
         ClearActiveProcesses();
         EmptySeat(0);
@@ -290,6 +312,7 @@ internal static class SidecarSession
         SidePhaseTracker.ResetSide(1);
         HideOverlay();
         Application.targetFrameRate = 10;
+        if (wasActive) DualSideApi.RaiseSplitExited(reason);
         if (notifyEnded) _link?.Send(IpcMsgType.SideEnded);
         GC.Collect();
     }

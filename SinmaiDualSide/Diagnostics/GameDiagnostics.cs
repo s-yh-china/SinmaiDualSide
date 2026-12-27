@@ -40,16 +40,16 @@ internal static class GameDiagnostics
             postfix: new HarmonyMethod(typeof(GameDiagnostics), nameof(ClearGameInitWatch)));
     }
 
-    internal static void ReportPhase(SidePhase phase)
+    internal static void ReportPhase(DualSidePhase phase)
     {
-        if ((!DualSideRuntime.Enabled && !SidecarRole.IsSidecar) || phase != SidePhase.Game && phase != SidePhase.Result) return;
+        if ((!DualSideRuntime.Enabled && !SidecarRole.IsSidecar) || phase != DualSidePhase.Game && phase != DualSidePhase.Result) return;
         for (var player = 0; player < 2; player++)
         {
             if (SidecarRole.IsSidecar ? player != 1 : DualProcessHost.IsSplit ? player != 0 : !Singleton<UserDataManager>.Instance.GetUserData(player).IsEntry) continue;
             var score = Singleton<GamePlayManager>.Instance.GetGameScore(player);
-            var tag = SidecarRole.IsSidecar ? " (sidecar)" : DualProcessHost.IsSplit ? " (1B-host)" : "";
+            var tag = SidecarRole.IsSidecar ? " (sidecar)" : DualProcessHost.IsSplit ? " (host)" : "";
             var line = $"[DualSide] {player + 1}P {phase}{tag}: song={GameManager.SelectMusicID[player]} level={GameManager.SelectDifficultyID[player]} track={GameManager.MusicTrackNumber}"
-                + (phase == SidePhase.Result && score != null ? $" achievement={score.GetAchivement():0.0000}" : "");
+                + (phase == DualSidePhase.Result && score != null ? $" achievement={score.GetAchivement():0.0000}" : "");
             if (SidecarRole.IsSidecar) SidecarRole.Log(line);
             else MelonLogger.Msg(line);
         }
@@ -74,8 +74,8 @@ internal static class GameDiagnostics
         for (var i = 1; i < song.Ms.Length; i++) if (song.Ms[i] < song.Ms[least]) least = i;
         if (ms > song.Ms[least])
         {
-            var peerPhase = SidecarRole.IsSidecar ? (SidePhase)(SidecarSession.PeerState?.Phase ?? (int)SidePhase.Other)
-                : (SidePhase)(DualProcessHost.PeerState?.Phase ?? (int)SidePhase.Other);
+            var peerPhase = SidecarRole.IsSidecar ? (DualSidePhase)(SidecarSession.PeerState?.Phase ?? (int)DualSidePhase.Other)
+                : (DualSidePhase)(DualProcessHost.PeerState?.Phase ?? (int)DualSidePhase.Other);
             song.Ms[least] = ms;
             song.At[least] = peerPhase + "@" + song.Frames;
         }

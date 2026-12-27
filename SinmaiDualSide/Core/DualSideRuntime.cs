@@ -15,7 +15,7 @@ using Type = System.Type;
 
 namespace SinmaiDualSide.Core;
 
-// Host-side runtime coordinator for 1B dual-process split/rejoin.
+// Host-side runtime coordinator for dual-process split/rejoin.
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class DualSideRuntime
 {
@@ -46,7 +46,7 @@ internal static class DualSideRuntime
         h.Patch(Of(typeof(AmManager), "Execute_Run"), transpiler: Hook(nameof(AnyWidth)));
 
         Enabled = true;
-        MelonLogger.Msg("[DualSide] Ready (1B Host + Sidecar mode)");
+        MelonLogger.Msg("[DualSide] Ready (Host + Sidecar mode)");
         return;
 
         HarmonyMethod Hook(string name) => new(typeof(DualSideRuntime), name);
@@ -57,8 +57,8 @@ internal static class DualSideRuntime
     internal static bool InSong(int side)
     {
         if (SidecarRole.IsSidecar)
-            return side == 1 && SidePhaseTracker.PhaseOf(1) == SidePhase.Game && GarbageCollector.GCMode == GarbageCollector.Mode.Disabled;
-        return side == 0 && DualProcessHost.IsSplit && SidePhaseTracker.PhaseOf(0) == SidePhase.Game && GarbageCollector.GCMode == GarbageCollector.Mode.Disabled;
+            return side == 1 && SidePhaseTracker.PhaseOf(1) == DualSidePhase.Game && GarbageCollector.GCMode == GarbageCollector.Mode.Disabled;
+        return side == 0 && DualProcessHost.IsSplit && SidePhaseTracker.PhaseOf(0) == DualSidePhase.Game && GarbageCollector.GCMode == GarbageCollector.Mode.Disabled;
     }
 
     private static void ShowBoth()

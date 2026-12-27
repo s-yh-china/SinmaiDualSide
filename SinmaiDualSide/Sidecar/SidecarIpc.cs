@@ -17,7 +17,8 @@ internal enum IpcMsgType : byte
     Heartbeat = 8,
     RemoteInput = 9,
     SideEnded = 10,
-    Shutdown = 11
+    Shutdown = 11,
+    ModMessage = 12
 }
 
 internal readonly struct IpcPacket(IpcMsgType type, byte[] payload)

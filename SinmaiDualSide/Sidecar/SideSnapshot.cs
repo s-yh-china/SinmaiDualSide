@@ -65,6 +65,7 @@ internal static class SideSnapshot
         internal int CreditNow, CreditRemain, CoinToCredit;
         internal bool CreditFreePlay;
         internal OperationData OperationData;
+        internal bool PlaintextNet;
         internal int HostX, HostY, HostW, HostH;
     }
 
@@ -83,6 +84,8 @@ internal static class SideSnapshot
         internal Dictionary<string, object> CourseFields;
         internal Dictionary<string, object> MagicalPassFields;
         internal Dictionary<string, object> MapMasterFields;
+        internal string[] ModStateKeys;
+        internal byte[][] ModStateValues;
         internal int HostX, HostY, HostW, HostH;
     }
 
@@ -140,6 +143,7 @@ internal static class SideSnapshot
             CoinToCredit = SafeRead(() => am?.Credit?.CoinToCredit ?? 1, 1),
             CreditFreePlay = SafeRead(() => am?.Credit?.IsFreePlay() ?? false, false),
             OperationData = op != null ? OpDataField?.GetValue(op) as OperationData : null,
+            PlaintextNet = SidecarCompatFixes.DetectHostPlaintextNet(),
             HostX = hostX, HostY = hostY, HostW = hostW, HostH = hostH
         };
         return ObjectGraphCodec.Serialize(payload);
@@ -169,6 +173,7 @@ internal static class SideSnapshot
         a.CreditRemain = p.CreditRemain;
         a.CoinToCredit = p.CoinToCredit;
         a.CreditFreePlay = p.CreditFreePlay;
+        if (p.PlaintextNet) SidecarCompatFixes.ApplyPlaintextNetCompat();
 
         var op = Singleton<OperationManager>.Instance;
         if (op != null)
@@ -218,6 +223,22 @@ internal static class SideSnapshot
             }
         }
 
+        var modStates = DualSideApi.CaptureModStates(seat);
+        string[] modKeys = null;
+        byte[][] modVals = null;
+        if (modStates != null && modStates.Count > 0)
+        {
+            modKeys = new string[modStates.Count];
+            modVals = new byte[modStates.Count][];
+            var idx = 0;
+            foreach (var kv in modStates)
+            {
+                modKeys[idx] = kv.Key;
+                modVals[idx] = kv.Value;
+                idx++;
+            }
+        }
+
         var payload = new SeatPayload
         {
             UserData = udArr != null && seat < udArr.Length ? udArr[seat] : null,
@@ -233,6 +254,8 @@ internal static class SideSnapshot
             CourseFields = CaptureManagerSeat(Singleton<CourseManager>.Instance, seat),
             MagicalPassFields = CaptureManagerSeat(Singleton<MagicalPassManager>.Instance, seat),
             MapMasterFields = CaptureSelectedFields(Singleton<MapMaster>.Instance, MapMasterFields, seat),
+            ModStateKeys = modKeys,
+            ModStateValues = modVals,
             HostX = hostX, HostY = hostY, HostW = hostW, HostH = hostH
         };
         return ObjectGraphCodec.Serialize(payload);
@@ -262,6 +285,17 @@ internal static class SideSnapshot
         RestoreManagerSeat(Singleton<CourseManager>.Instance, p.CourseFields, seat, overwriteScalars);
         RestoreManagerSeat(Singleton<MagicalPassManager>.Instance, p.MagicalPassFields, seat, overwriteScalars);
         RestoreSelectedFields(Singleton<MapMaster>.Instance, p.MapMasterFields, seat, overwriteScalars);
+        if (p.ModStateKeys != null && p.ModStateValues != null)
+        {
+            var count = Math.Min(p.ModStateKeys.Length, p.ModStateValues.Length);
+            if (count > 0)
+            {
+                var dict = new Dictionary<string, byte[]>(count, StringComparer.Ordinal);
+                for (var i = 0; i < count; i++)
+                    if (!string.IsNullOrEmpty(p.ModStateKeys[i])) dict[p.ModStateKeys[i]] = p.ModStateValues[i];
+                DualSideApi.RestoreModStates(seat, dict);
+            }
+        }
         return p;
     }
 

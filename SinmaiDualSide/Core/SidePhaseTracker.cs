@@ -10,58 +10,45 @@ using SinmaiDualSide.Sidecar;
 
 namespace SinmaiDualSide.Core;
 
-internal enum SidePhase
-{
-    Boot,
-    Attract,
-    Entry,
-    MusicSelect,
-    TrackStart,
-    Game,
-    Result,
-    Logout,
-    Other
-}
-
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SidePhaseTracker
 {
-    private static readonly Dictionary<Type, SidePhase> Tracked = new()
+    private static readonly Dictionary<Type, DualSidePhase> Tracked = new()
     {
-        [typeof(PowerOnProcess)] = SidePhase.Boot,
-        [typeof(StartupProcess)] = SidePhase.Boot,
-        [typeof(ModeSelectProcess)] = SidePhase.Other,
-        [typeof(PlInformationProcess)] = SidePhase.Other,
-        [typeof(InformationProcess)] = SidePhase.Other,
-        [typeof(GetMusicProcess)] = SidePhase.Other,
-        [typeof(MapResultProcess)] = SidePhase.Other,
-        [typeof(PhotoEditProcess)] = SidePhase.Other,
-        [typeof(UnlockMusicProcess)] = SidePhase.Other,
-        [typeof(DataSaveProcess)] = SidePhase.Other,
-        [typeof(GameOverProcess)] = SidePhase.Other,
-        [typeof(ContinueProcess)] = SidePhase.Other,
-        [typeof(PhotoShootProcess)] = SidePhase.Other,
-        [typeof(TutorialSelectProces)] = SidePhase.Other,
-        [typeof(AdvertiseProcess)] = SidePhase.Attract,
-        [typeof(EntryProcess)] = SidePhase.Entry,
-        [typeof(MusicSelectInfoProcess)] = SidePhase.Other,
-        [typeof(MusicSelectProcess)] = SidePhase.MusicSelect,
-        [typeof(TrackStartProcess)] = SidePhase.TrackStart,
-        [typeof(GameProcess)] = SidePhase.Game,
-        [typeof(ResultProcess)] = SidePhase.Result,
-        [typeof(UserDataULProcess)] = SidePhase.Logout,
-        [typeof(CollectionProcess)] = SidePhase.Other
+        [typeof(PowerOnProcess)] = DualSidePhase.Boot,
+        [typeof(StartupProcess)] = DualSidePhase.Boot,
+        [typeof(ModeSelectProcess)] = DualSidePhase.Other,
+        [typeof(PlInformationProcess)] = DualSidePhase.Other,
+        [typeof(InformationProcess)] = DualSidePhase.Other,
+        [typeof(GetMusicProcess)] = DualSidePhase.Other,
+        [typeof(MapResultProcess)] = DualSidePhase.Other,
+        [typeof(PhotoEditProcess)] = DualSidePhase.Other,
+        [typeof(UnlockMusicProcess)] = DualSidePhase.Other,
+        [typeof(DataSaveProcess)] = DualSidePhase.Other,
+        [typeof(GameOverProcess)] = DualSidePhase.Other,
+        [typeof(ContinueProcess)] = DualSidePhase.Other,
+        [typeof(PhotoShootProcess)] = DualSidePhase.Other,
+        [typeof(TutorialSelectProces)] = DualSidePhase.Other,
+        [typeof(AdvertiseProcess)] = DualSidePhase.Attract,
+        [typeof(EntryProcess)] = DualSidePhase.Entry,
+        [typeof(MusicSelectInfoProcess)] = DualSidePhase.Other,
+        [typeof(MusicSelectProcess)] = DualSidePhase.MusicSelect,
+        [typeof(TrackStartProcess)] = DualSidePhase.TrackStart,
+        [typeof(GameProcess)] = DualSidePhase.Game,
+        [typeof(ResultProcess)] = DualSidePhase.Result,
+        [typeof(UserDataULProcess)] = DualSidePhase.Logout,
+        [typeof(CollectionProcess)] = DualSidePhase.Other
     };
 
-    private static readonly SidePhase[] CurrentPhase = [SidePhase.Boot, SidePhase.Other];
+    private static readonly DualSidePhase[] CurrentPhase = [DualSidePhase.Boot, DualSidePhase.Other];
     private static readonly object[] CurrentOwner = new object[2];
 
-    internal static SidePhase PhaseOf(int side) => side is 0 or 1 ? CurrentPhase[side] : SidePhase.Other;
+    internal static DualSidePhase PhaseOf(int side) => side is 0 or 1 ? CurrentPhase[side] : DualSidePhase.Other;
 
     internal static void ResetSide(int side)
     {
         if (side is not (0 or 1)) return;
-        CurrentPhase[side] = SidePhase.Other;
+        CurrentPhase[side] = DualSidePhase.Other;
         CurrentOwner[side] = null;
     }
 
@@ -96,12 +83,12 @@ internal static class SidePhaseTracker
 
     private static void OnProcessRelease(object __instance)
     {
-        if (__instance == null || !Tracked.TryGetValue(__instance.GetType(), out var phase)) return;
+        if (__instance == null || !Tracked.TryGetValue(__instance.GetType(), out _)) return;
         var side = ActiveSide;
         if (ReferenceEquals(CurrentOwner[side], __instance))
         {
             CurrentOwner[side] = null;
-            CurrentPhase[side] = SidePhase.Other;
+            CurrentPhase[side] = DualSidePhase.Other;
         }
     }
 }

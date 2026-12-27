@@ -199,7 +199,7 @@ internal static class StallProbe
         var otherMs = Math.Max(0.0, frameMs - rootMs);
         var sb = new StringBuilder();
         var sideTag = _lastTriggerSide switch { 0 => "1P", 1 => "2P", _ => "-" };
-        sb.Append($"[Probe] frame={frameMs:0.0}ms tracked={rootMs:0.0}ms unity/other={otherMs:0.0}ms gc=+{dGc0}/+{dGc2} active={sideTag} 1P={(SidePhase)_frameSideA} 2P={(SidePhase)_frameSideB}");
+        sb.Append($"[Probe] frame={frameMs:0.0}ms tracked={rootMs:0.0}ms unity/other={otherMs:0.0}ms gc=+{dGc0}/+{dGc2} active={sideTag} 1P={(DualSidePhase)_frameSideA} 2P={(DualSidePhase)_frameSideB}");
         var shown = 0;
         foreach (var id in items)
         {

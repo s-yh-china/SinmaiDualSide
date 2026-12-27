@@ -10,7 +10,7 @@ using Type = System.Type;
 
 namespace SinmaiDualSide.Audio;
 
-// Isolates Host audio strictly to the Left speaker/headphone channels while split in 1B dual-process mode.
+// Isolates Host audio strictly to the Left speaker/headphone channels while split in dual-process mode.
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SideSound
 {

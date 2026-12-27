@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Text;
 using DB;
 using HarmonyLib;
 using IO;
@@ -14,6 +15,7 @@ using Process;
 using Process.Information;
 using Process.ModeSelect;
 using Process.MusicSelectInfo;
+using SinmaiDualSide.Sidecar;
 using UnityEngine;
 using Area = Manager.InputManager.TouchPanelArea;
 using ButtonSetting = Manager.InputManager.ButtonSetting;
@@ -31,7 +33,7 @@ internal static class BenchRunner
         Start2P,
         Drive1P,
         Finish2P,
-        Rejoin1B,
+        Rejoin,
         Done,
     }
 
@@ -87,8 +89,17 @@ internal static class BenchRunner
     private static float _p2PlaySince = -1f;
     private static string _lastBootLog = string.Empty;
 
+    private static bool _apiReadyFired;
+    private static int _apiSplitEnteredCount;
+    private static int _apiSplitExitedCount;
+    private static DualSideSplitExitReason? _apiLastExitReason;
+    private static bool _apiOwnsOk = true;
+    private static bool _apiEchoVerified;
+    private static bool _apiSeatRoundTripVerified;
+
     internal static void Install(HarmonyLib.Harmony h)
     {
+        InstallApiProbes();
         h.Patch(AccessTools.Method(typeof(InputManager), "UpdateAmInput"),
             prefix: new HarmonyMethod(typeof(BenchRunner), nameof(PumpInput)));
         h.Patch(AccessTools.Method(typeof(InputManager), nameof(InputManager.GetTouchPanelAreaDown), new[] { typeof(int), typeof(Area) }),
@@ -101,6 +112,53 @@ internal static class BenchRunner
             postfix: new HarmonyMethod(typeof(BenchRunner), nameof(AfterGameUpdate)));
         h.Patch(AccessTools.Method(typeof(ProcessManager), nameof(ProcessManager.Update)),
             postfix: new HarmonyMethod(typeof(BenchRunner), nameof(AfterProcessManagerUpdate)));
+    }
+
+    private static void InstallApiProbes()
+    {
+        if (!DualSideApi.OwnsSeat(0) || !DualSideApi.OwnsSeat(1)) _apiOwnsOk = false;
+
+        DualSideApi.RegisterMessageHandler("Bench.EchoReply", data =>
+        {
+            var reply = Encoding.UTF8.GetString(data ?? []);
+            if (reply == "ping")
+            {
+                _apiEchoVerified = true;
+                MelonLogger.Msg("[Bench] Custom IPC Echo verified: 'ping'");
+            }
+        });
+
+        DualSideApi.RegisterSeatState(
+            "Bench.SeatProbe",
+            seat => Encoding.UTF8.GetBytes($"host-seat{seat}"),
+            (seat, data) =>
+            {
+                var returned = Encoding.UTF8.GetString(data ?? []);
+                _apiSeatRoundTripVerified = seat == 1 && returned == "host-seat1->sidecar";
+                MelonLogger.Msg($"[Bench] SeatState round-trip seat={seat} value='{returned}' ok={_apiSeatRoundTripVerified}");
+            });
+
+        DualSideApi.SidecarReady += () =>
+        {
+            _apiReadyFired = true;
+            var sent = DualSideApi.SendToPeer("Bench.Echo", Encoding.UTF8.GetBytes("ping"));
+            MelonLogger.Msg($"[Bench] SidecarReady fired (sentEcho={sent})");
+        };
+
+        DualSideApi.SplitEntered += () =>
+        {
+            _apiSplitEnteredCount++;
+            if (!DualSideApi.OwnsSeat(0) || DualSideApi.OwnsSeat(1)) _apiOwnsOk = false;
+            MelonLogger.Msg($"[Bench] SplitEntered fired (owns0={DualSideApi.OwnsSeat(0)}, owns1={DualSideApi.OwnsSeat(1)})");
+        };
+
+        DualSideApi.SplitExited += reason =>
+        {
+            _apiSplitExitedCount++;
+            _apiLastExitReason = reason;
+            if (!DualSideApi.OwnsSeat(0) || !DualSideApi.OwnsSeat(1)) _apiOwnsOk = false;
+            MelonLogger.Msg($"[Bench] SplitExited fired (reason={reason}, owns0={DualSideApi.OwnsSeat(0)}, owns1={DualSideApi.OwnsSeat(1)})");
+        };
     }
 
     private static void PulseButtons(int frames, params JvsButtonID[] buttons)
@@ -168,7 +226,7 @@ internal static class BenchRunner
 
     private static void AfterGameUpdate()
     {
-        if (_wantSkip1P && DualSideApi.IsDualProcess)
+        if (_wantSkip1P && DualSideApi.IsHost)
         {
             var s0 = Singleton<GamePlayManager>.Instance.GetGameScore(0);
             if (s0 != null && !s0.IsTrackSkip)
@@ -178,7 +236,7 @@ internal static class BenchRunner
                 MelonLogger.Msg("[Bench] 1P IsTrackSkip set");
             }
         }
-        if (!_wantSkip2P || DualSideApi.CurrentSide != 1) return;
+        if (!_wantSkip2P || DualSideApi.PrimarySeat != 1) return;
         var score = Singleton<GamePlayManager>.Instance.GetGameScore(1);
         if (score != null && !score.IsTrackSkip)
         {
@@ -230,8 +288,8 @@ internal static class BenchRunner
             case Stage.Finish2P:
                 StepFinish2P(now);
                 break;
-            case Stage.Rejoin1B:
-                StepRejoin1B(now);
+            case Stage.Rejoin:
+                StepRejoin(now);
                 break;
         }
     }
@@ -378,12 +436,12 @@ internal static class BenchRunner
     {
         if (DualSideApi.IsSplit)
         {
-            SetStage(Stage.Start2P, now, DualSideApi.IsDualProcess ? "1B dual-process split active" : "split active");
+            SetStage(Stage.Start2P, now, "dual-process split active");
             _nextActionAt = now + 1.5f;
             return;
         }
 
-        if (DualSideApi.IsDualProcess && !DualSideApi.IsSidecarReady)
+        if (DualSideApi.IsHost && !DualSideApi.IsSidecarReady)
         {
             LogBootOnce("Waiting for Sidecar READY before splitting...");
             _nextActionAt = now + 1.0f;
@@ -408,7 +466,7 @@ internal static class BenchRunner
 
     private static void StepStart2P(float now)
     {
-        var p2Playing = DualSideApi.IsDualProcess ? DualSideApi.PeerInSong : IsInGamePlay(_mgrB);
+        var p2Playing = DualSideApi.IsHost ? DualSideApi.PeerInSong : IsInGamePlay(_mgrB);
         if (p2Playing)
         {
             if (_p2PlaySince < 0f)
@@ -430,12 +488,11 @@ internal static class BenchRunner
         }
         _p2PlaySince = -1f;
 
-        if (DualSideApi.IsDualProcess)
+        if (DualSideApi.IsHost)
         {
-            // PeerPhase == 3 is SidePhase.MusicSelect
-            if (DualSideApi.PeerPhase == 3)
+            if (DualSideApi.PeerPhase == DualSidePhase.MusicSelect)
             {
-                DualSideApi.SendSidecarInput(1, (int)JvsButtonID.Button4_2P, 3);
+                DualProcessHost.SendRemoteInput(1, (int)JvsButtonID.Button4_2P, 3);
                 _nextActionAt = now + 0.7f;
             }
             return;
@@ -581,27 +638,27 @@ internal static class BenchRunner
 
     private static void StepFinish2P(float now)
     {
-        if (DualSideApi.IsDualProcess)
+        if (DualSideApi.IsHost)
         {
-            if (!_p2SkipSent && DualSideApi.PeerPhase == 5)
+            if (!_p2SkipSent && DualSideApi.PeerPhase == DualSidePhase.Game)
             {
                 _p2SkipSent = true;
                 MelonLogger.Msg("[Bench] 2P (Sidecar) requesting track skip -> Result");
-                DualSideApi.SendSidecarInput(3, 0, 1);
+                DualProcessHost.SendRemoteInput(3, 0, 1);
                 _nextActionAt = now + 1.5f;
                 return;
             }
-            if (DualSideApi.PeerPhase == 6)
+            if (DualSideApi.PeerPhase == DualSidePhase.Result)
             {
-                DualSideApi.SendSidecarInput(1, (int)JvsButtonID.Button4_2P, 3);
+                DualProcessHost.SendRemoteInput(1, (int)JvsButtonID.Button4_2P, 3);
                 _nextActionAt = now + 0.65f;
                 return;
             }
-            if (DualSideApi.PeerPhase == 3 && _p2SkipSent)
+            if (DualSideApi.PeerPhase == DualSidePhase.MusicSelect && _p2SkipSent)
             {
                 if (!DualSideApi.PeerChoosingMusic)
                 {
-                    DualSideApi.SendSidecarInput(1, (int)JvsButtonID.Button4_2P, 3);
+                    DualProcessHost.SendRemoteInput(1, (int)JvsButtonID.Button4_2P, 3);
                     _nextActionAt = now + 0.65f;
                     return;
                 }
@@ -609,12 +666,12 @@ internal static class BenchRunner
                 {
                     _p2PostScrolls++;
                     MelonLogger.Msg($"[Bench] 2P (Sidecar) post-result scroll {_p2PostScrolls}/3");
-                    DualSideApi.SendSidecarInput(1, (int)JvsButtonID.Button3_2P, 3);
+                    DualProcessHost.SendRemoteInput(1, (int)JvsButtonID.Button3_2P, 3);
                     _nextActionAt = now + 0.55f;
                     return;
                 }
                 _wantSkip1P = true;
-                SetStage(Stage.Rejoin1B, now, "2P back at MusicSelect -> skipping 1P to test 1B Rejoin");
+                SetStage(Stage.Rejoin, now, "2P back at MusicSelect -> skipping 1P to test Rejoin");
                 return;
             }
             return;
@@ -657,7 +714,7 @@ internal static class BenchRunner
         }
     }
 
-    private static void StepRejoin1B(float now)
+    private static void StepRejoin(float now)
     {
         if (!DualSideApi.IsSplit)
         {
@@ -666,7 +723,8 @@ internal static class BenchRunner
             {
                 var u0 = Singleton<UserDataManager>.Instance.GetUserData(0);
                 var u1 = Singleton<UserDataManager>.Instance.GetUserData(1);
-                MelonLogger.Msg($"[Bench] 1B REJOIN VERIFIED! track={GameManager.MusicTrackNumber} 1P={u0?.IsEntry} 2P={u1?.IsEntry}");
+                MelonLogger.Msg($"[Bench] REJOIN VERIFIED! track={GameManager.MusicTrackNumber} 1P={u0?.IsEntry} 2P={u1?.IsEntry}");
+                MelonLogger.Msg($"[Bench] API VERIFIED! ready={_apiReadyFired} splitIn={_apiSplitEnteredCount} splitOut={_apiSplitExitedCount} exitReason={_apiLastExitReason} ownsOk={_apiOwnsOk} echo={_apiEchoVerified} seatRoundTrip={_apiSeatRoundTripVerified}");
                 Finish();
             }
             return;

@@ -9,7 +9,7 @@ using Type = System.Type;
 
 namespace SinmaiDualSide.Core;
 
-// Masks 2P input rows and blocks 2P LED/lamp writes on Host while split in 1B dual-process mode.
+// Masks 2P input rows and blocks 2P LED/lamp writes on Host while split in dual-process mode.
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SideInput
 {

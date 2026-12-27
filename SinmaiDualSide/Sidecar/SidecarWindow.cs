@@ -36,6 +36,7 @@ internal static class SidecarWindow
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpAsyncWindowPos = 0x4000;
 
     private static IntPtr _cachedHwnd;
 
@@ -44,6 +45,8 @@ internal static class SidecarWindow
     [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint threadId, EnumWindowsProc cb, IntPtr lParam);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out Rect rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref Point pt);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
@@ -69,7 +72,15 @@ internal static class SidecarWindow
     [DllImport("ntdll.dll")] private static extern int NtQuerySystemInformation(int infoClass, IntPtr buf, int len, out int retLen);
     [DllImport("ntdll.dll")] private static extern int NtQueryObject(IntPtr handle, int infoClass, IntPtr buf, int len, out int retLen);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr hObject);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool RemoveDirectoryW(string lpPathName);
     [DllImport("kernel32.dll")] private static extern bool SetProcessInformation(IntPtr hProcess, int infoClass, ref ProcessPowerThrottlingState info, int size);
+
+    internal static bool TryRemoveEmptyOrJunctionDir(string path)
+    {
+        try { return RemoveDirectoryW(path); }
+        catch { return false; }
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ProcessPowerThrottlingState
@@ -263,7 +274,8 @@ internal static class SidecarWindow
 
     internal static void ApplyOverlayStyle() => ApplyOverlayStyleTo(FindOwnUnityWindow());
 
-    // Continuously keeps the Sidecar's Unity window hidden & off-screen until split activates so UnityPlayer never flashes it.
+    // Keeps the Sidecar's initial Unity/console windows hidden until split activates using non-blocking Win32 calls.
+    // Never spams synchronous cross-process SetWindowPos/SWP_FRAMECHANGED on already-hidden windows (which deadlocks Unity boot).
     internal static void HideProcessWindowEarly(int targetPid, Func<bool> stopWhen)
     {
         if (targetPid <= 0) return;
@@ -276,17 +288,18 @@ internal static class SidecarWindow
                 {
                     GetWindowThreadProcessId(hWnd, out var pid);
                     if (pid != (uint)targetPid) return true;
+                    if (!IsWindowVisible(hWnd)) return true;
                     sb.Clear();
                     GetClassName(hWnd, sb, sb.Capacity);
                     var cls = sb.ToString();
                     if (cls.StartsWith("Unity", StringComparison.Ordinal) || cls == "ConsoleWindowClass")
                     {
-                        if (cls.StartsWith("Unity", StringComparison.Ordinal)) ApplyOverlayStyleTo(hWnd);
-                        SetWindowPos(hWnd, IntPtr.Zero, -32000, -32000, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpHideWindow);
+                        ShowWindowAsync(hWnd, SwHide);
+                        SetWindowPos(hWnd, IntPtr.Zero, -32000, -32000, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpHideWindow | SwpAsyncWindowPos);
                     }
                     return true;
                 }, IntPtr.Zero);
-                Thread.Sleep(5);
+                Thread.Sleep(15);
             }
         }) { IsBackground = true, Name = "DualSide.HideSidecarEarly" };
         t.Start();

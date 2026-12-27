@@ -41,6 +41,7 @@ internal static class SidecarAmDaemonStub
     }
 
     internal static AuthSnapshot AuthState { get; } = new();
+    internal static int ActualAudioChannels { get; private set; }
 
     private static readonly bool[] SeqPlaying = new bool[2];
     private static bool _seqTest;
@@ -275,8 +276,11 @@ internal static class SidecarAmDaemonStub
         fmt.Samples.wValidBitsPerSample = 24;
         fmt.SubFormat = new Guid("00000001-0000-0010-8000-00aa00389b71");
 
-        var is8Ch = MAI2.Util.Singleton<SystemConfig>.Instance.config.Is8Ch;
-        fmt.Format.nChannels = (ushort)(is8Ch ? 8 : 2);
+        var is8Ch = SidecarRole.IsSidecar && SidecarRole.AudioChannelsOverride > 0
+            ? SidecarRole.AudioChannelsOverride >= 8
+            : MAI2.Util.Singleton<SystemConfig>.Instance.config.Is8Ch;
+        ActualAudioChannels = is8Ch ? 8 : 2;
+        fmt.Format.nChannels = (ushort)ActualAudioChannels;
         fmt.dwChannelMask = is8Ch ? 1599u : 3u;
         fmt.Format.nBlockAlign = (ushort)(fmt.Format.wBitsPerSample / 8 * fmt.Format.nChannels);
         fmt.Format.nAvgBytesPerSec = fmt.Format.nSamplesPerSec * fmt.Format.nBlockAlign;
