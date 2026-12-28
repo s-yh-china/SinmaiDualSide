@@ -18,7 +18,12 @@ internal enum IpcMsgType : byte
     RemoteInput = 9,
     SideEnded = 10,
     Shutdown = 11,
-    ModMessage = 12
+    ModMessage = 12,
+    StandaloneOpen = 13,
+    AimeControl = 14,
+    AimeState = 15,
+    CreditPayRequest = 16,
+    CreditPayResponse = 17
 }
 
 internal readonly struct IpcPacket(IpcMsgType type, byte[] payload)
@@ -33,6 +38,7 @@ internal sealed class SidecarIpcLink : IDisposable
 {
     private readonly bool _isServer;
     private readonly int _port;
+    private readonly Func<IpcPacket, bool> _fastHandler;
     private readonly ConcurrentQueue<IpcPacket> _inbox = new();
     private readonly BlockingCollection<IpcPacket> _outbox = new();
     private readonly CancellationTokenSource _cts = new();
@@ -44,10 +50,11 @@ internal sealed class SidecarIpcLink : IDisposable
 
     internal bool IsConnected => _connected;
 
-    internal SidecarIpcLink(bool isServer, int port)
+    internal SidecarIpcLink(bool isServer, int port, Func<IpcPacket, bool> fastHandler = null)
     {
         _isServer = isServer;
         _port = port;
+        _fastHandler = fastHandler;
     }
 
     internal void Start()
@@ -156,7 +163,9 @@ internal sealed class SidecarIpcLink : IDisposable
             if (len is < 0 or > 64 * 1024 * 1024) throw new InvalidDataException($"Invalid IPC frame length {len}");
             var payload = len == 0 ? [] : new byte[len];
             if (len > 0 && !ReadExact(stream, payload, len)) break;
-            _inbox.Enqueue(new IpcPacket(type, payload));
+            var pkt = new IpcPacket(type, payload);
+            if (_fastHandler != null && _fastHandler(pkt)) continue;
+            _inbox.Enqueue(pkt);
         }
     }
 

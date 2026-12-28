@@ -6,6 +6,7 @@ using MAI2.Util;
 using Manager;
 using MelonLoader;
 using Process;
+using Process.AdvertiseCommercial;
 using SinmaiDualSide.Audio;
 using SinmaiDualSide.Core;
 using UnityEngine;
@@ -25,10 +26,12 @@ internal static class DualProcessHost
     private static Transform _right, _hiddenA;
     private static bool _bootSynced;
     private static bool _rejoinPending;
+    private static bool _pendingSideEndedRestore;
     private static float _nextHeartbeatAt;
     private static float _nextRectSyncAt;
     private static SidecarWindow.Rect _lastRect;
 
+    internal static ProcessDataContainer HostBox => _boxA;
     internal static bool IsSplit { get; private set; }
     internal static bool IsPartPending { get; private set; }
     internal static bool IsSidecarReady { get; private set; }
@@ -115,6 +118,72 @@ internal static class DualProcessHost
         DualSideApi.RaiseSplitEntered();
     }
 
+    // Wakes Sidecar into 2P Advertise while Host's 1P keeps playing uninterrupted (used by 1P-solo idle right plate).
+    internal static void OpenSidecarStandalone()
+    {
+        if (_link == null || !IsSidecarReady || IsSplit)
+        {
+            MelonLogger.Warning("[DualSide] Cannot open standalone Sidecar (not ready or already split)");
+            return;
+        }
+
+        SidecarWindow.TryGetRightMonitorScreenRect(out _lastRect);
+        _hiddenA = MakeHidden(_right);
+        for (var i = _right.childCount - 1; i >= 0; i--)
+            _right.GetChild(i).SetParent(_hiddenA, false);
+        _boxA.RightMonitor = _hiddenA;
+        IsPartPending = true;
+        IsSplit = true;
+
+        SideSound.Split(true);
+        try { if (WebCamManager.IsPlaying()) WebCamManager.Stop(); }
+        catch { /* ignore */ }
+        SideInput.SetMaskSeat1(true);
+
+        var rectBuf = new byte[16];
+        Buffer.BlockCopy(BitConverter.GetBytes(_lastRect.Left), 0, rectBuf, 0, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(_lastRect.Top), 0, rectBuf, 4, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(_lastRect.Width), 0, rectBuf, 8, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(_lastRect.Height), 0, rectBuf, 12, 4);
+        _link.Send(IpcMsgType.StandaloneOpen, rectBuf);
+        MelonLogger.Msg("[DualSide] Opened Sidecar into standalone 2P Advertise");
+        DualSideApi.RaiseSplitEntered();
+    }
+
+    // Moves 2P's solo session into Sidecar while Host transitions to Advertise for 1P independent entry.
+    internal static void PartToHostAdvertise(FadeProcess fade, Transform curtain)
+    {
+        if (_link == null || !IsSidecarReady || IsSplit)
+        {
+            MelonLogger.Warning("[DualSide] Sidecar not ready yet; cannot split 2P solo");
+            return;
+        }
+
+        var sw = Stopwatch.StartNew();
+        SidecarWindow.TryGetRightMonitorScreenRect(out _lastRect);
+        var seatBytes = SideSnapshot.CaptureSeat(1, _lastRect.Left, _lastRect.Top, _lastRect.Width, _lastRect.Height);
+
+        _hiddenA = MakeHidden(_right);
+        for (var i = _right.childCount - 1; i >= 0; i--)
+            if (_right.GetChild(i) != curtain) _right.GetChild(i).SetParent(_hiddenA, false);
+        _boxA.RightMonitor = _hiddenA;
+        IsPartPending = true;
+        IsSplit = true;
+        SplitGuards.BeginPartFade(fade);
+
+        SideSound.Split(true);
+        try { if (WebCamManager.IsPlaying()) WebCamManager.Stop(); }
+        catch { /* ignore */ }
+        SideInput.SetMaskSeat1(true);
+
+        GameHandles.EmptySeat(1);
+        Tell(_boxA, ProcessType.PleaseWaitProcess, 20000);
+
+        _link.Send(IpcMsgType.PartBegin, seatBytes);
+        MelonLogger.Msg($"[DualSide] Parted 2P solo to Sidecar (Host -> Advertise, {seatBytes.Length} B in {sw.ElapsedMilliseconds}ms)");
+        DualSideApi.RaiseSplitEntered();
+    }
+
     internal static void AbortToSingle()
     {
         if (!IsSplit) return;
@@ -171,6 +240,14 @@ internal static class DualProcessHost
         }
 
         SidecarWindow.UpdateSchedulingPriority(GameHandles.IsInSong(0), PeerState?.InSong ?? false);
+        SidecarServiceProxy.HostTick(_boxA, _link);
+
+        if (_pendingSideEndedRestore && !GameHandles.IsInSong(0))
+        {
+            _pendingSideEndedRestore = false;
+            RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.SideEnded);
+        }
+
         var now = Time.unscaledTime;
         if (IsSplit && now >= _nextRectSyncAt)
         {
@@ -253,8 +330,17 @@ internal static class DualProcessHost
                     break;
 
                 case IpcMsgType.SideEnded:
-                    MelonLogger.Msg("[DualSide] Sidecar reported 2P credit ended");
-                    RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.SideEnded);
+                    MelonLogger.Msg("[DualSide] Sidecar reported 2P session ended");
+                    if (GameHandles.IsInSong(0)) _pendingSideEndedRestore = true;
+                    else RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.SideEnded);
+                    break;
+
+                case IpcMsgType.AimeControl:
+                    SidecarServiceProxy.HostHandleAimeControl(pkt.Payload, _boxA, _link);
+                    break;
+
+                case IpcMsgType.CreditPayRequest:
+                    SidecarServiceProxy.HostHandleCreditPay(pkt.Payload, _link);
                     break;
 
                 case IpcMsgType.ModMessage:
@@ -270,13 +356,14 @@ internal static class DualProcessHost
 
     private static void CompleteRejoin(byte[] seatBytes)
     {
+        if (!IsSplit || !_rejoinPending) return;
+        var cb = _onRejoinApplied;
+        _onRejoinApplied = null;
         SideSnapshot.ApplySeat(seatBytes, seat: 1, overwriteScalars: false);
         RestoreHostRightMonitor(withCredit: true, DualSideSplitExitReason.Rejoined);
         Tell(_boxA, ProcessType.CommonProcess, 20000);
         Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);
         MelonLogger.Msg("[DualSide] Rejoined 2P credit back into Host");
-        var cb = _onRejoinApplied;
-        _onRejoinApplied = null;
         cb?.Invoke();
     }
 
@@ -286,9 +373,12 @@ internal static class DualProcessHost
         IsSplit = false;
         IsPartPending = false;
         _rejoinPending = false;
+        _pendingSideEndedRestore = false;
+        _onRejoinApplied = null;
         PeerState = null;
         PublicPeerState = null;
         SplitGuards.ClearPartFade();
+        SidecarServiceProxy.HostReset();
 
         SideInput.SetMaskSeat1(false);
         SideSound.Split(false);
@@ -311,17 +401,23 @@ internal static class DualProcessHost
     private static void SendHostHeartbeat()
     {
         var choosing = false;
+        var atTitle = false;
+        var busyTitle = false;
         if (_boxA?.processManager != null)
         {
-            foreach (var ctrl in GameHandles.ProcessList(_boxA.processManager))
+            var list = GameHandles.ProcessList(_boxA.processManager);
+            atTitle = list.Count == 0;
+            foreach (var ctrl in list)
             {
+                if (ctrl.State == ProcessManager.ProcessState.Released) continue;
                 if (ctrl.State == ProcessManager.ProcessState.Update && ctrl.Process is MusicSelectProcess msp
                     && GameHandles.MusicMainSeq.GetValue(msp)?.ToString() == "Update")
                 {
                     var pages = (MusicSelectProcess.SubSequence[])GameHandles.MusicSubSeq.GetValue(msp);
                     choosing = pages[0] is MusicSelectProcess.SubSequence.Music or MusicSelectProcess.SubSequence.Genre && !msp.IsInputLocking(0);
-                    break;
                 }
+                if (ctrl.Process is FadeProcess) busyTitle = true;
+                if (ctrl.Process is AdvertiseProcess or AdvDemoProcess or AdvertiseCommercialProcess) atTitle = true;
             }
         }
         var am = SingletonStateMachine<AmManager, AmManager.EState>.Instance;
@@ -335,7 +431,10 @@ internal static class DualProcessHost
             FreedomMs = GameManager.IsFreedomMode ? GameManager.GetFreedomModeMSec() : 0L,
             InSong = GameHandles.IsInSong(0),
             ChoosingMusic = choosing,
+            AtTitle = atTitle,
+            BusyTitle = busyTitle,
             IsEntry = Singleton<UserDataManager>.Instance.GetUserData(0)?.IsEntry ?? false,
+            IsFreedomMode = GameManager.IsFreedomMode,
             IsOnline = op is { IsAliveServer: true },
             CreditNow = am?.Credit?.NowCredit ?? 0,
             CreditRemain = am?.Credit?.Remain ?? 0,

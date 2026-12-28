@@ -29,10 +29,12 @@ internal static class SideChoice
         SongSort = Need("_musicSortSetting"), PlayStatus = Need("_playStatusSetting"), Curtains = AccessTools.Field(typeof(FadeProcess), "fadeObject");
     private static readonly FieldInfo MusicChainListField = AccessTools.Field(typeof(MusicSelectMonitor), "_musicChainList");
     private static readonly FieldInfo CardCopyrightImageField = AccessTools.Field(typeof(MusicChainCardObejct), "_copyRightImage");
+    private static readonly FieldInfo PleaseWaitMonitorsField = AccessTools.Field(typeof(PleaseWaitProcess), "_monitors");
+    private static readonly FieldInfo MonitorMainField = AccessTools.Field(typeof(MonitorBase), "Main");
     private static readonly MethodInfo Category = AccessTools.Method(typeof(MusicSelectProcess), "GetSelectCategoryID") ?? throw new MissingMethodException("GetSelectCategoryID");
 
     private static readonly Plate[] Plates = new Plate[2];
-    private static bool _sameCredit;
+    private static readonly IdlePlate[] IdlePlates = new IdlePlate[2];
     private static FadeProcess _curtain;
     private static Action _behind;
 
@@ -50,7 +52,12 @@ internal static class SideChoice
             h.Patch(setTimer, postfix: new HarmonyMethod(typeof(SideChoice), nameof(HideInfinityUnderPlate)));
     }
 
-    internal static void Forget() { _sameCredit = false; _curtain = null; _behind = null; }
+    internal static void Forget()
+    {
+        _curtain = null;
+        _behind = null;
+        HideIdlePlates();
+    }
 
     private static void HideCopyrightUnderPlate(MusicChainCardObejct __instance, RawImage ____copyRightImage)
     {
@@ -91,7 +98,8 @@ internal static class SideChoice
             Together(boxA);
             return;
         }
-        if (SplitGuards.IsPartFading)
+        HideIdlePlates();
+        if (SplitGuards.IsPartFading || DualProcessHost.IsPartPending)
         {
             Plates[0]?.Hide();
             Plates[1]?.Hide();
@@ -100,17 +108,18 @@ internal static class SideChoice
 
         var peer = DualProcessHost.PeerState;
         var titleA = AtTitle(boxA, out var busyA);
-        if (titleA || peer is { AtTitle: true }) _sameCredit = false;
-        if (titleA && (peer == null || peer.AtTitle) && !busyA && !(peer?.BusyTitle ?? false))
+        if (titleA && !busyA && peer is { AtTitle: true, BusyTitle: false })
         {
             DualProcessHost.AbortToSingle();
             return;
         }
 
         var select = Select(boxA);
-        var here = _sameCredit && select != null && Choosing(select, 0);
+        var eligible = select != null && select.IsEntry(0) && peer is { IsEntry: true }
+            && !GameManager.IsCourseMode && !GameManager.IsEventMode && !GameManager.IsTutorial && !select.IsConnectionFolder();
+        var here = eligible && Choosing(select, 0);
         var offer = ResolveSplitOffer(here, peer, out var even);
-        Show(0, select, offer, suppressBottomUi: _sameCredit && IsSelectPage(select, 0), allowClock: true);
+        Show(0, select, offer, suppressBottomUi: eligible && IsSelectPage(select, 0), allowClock: true);
 
         if (!here || _curtain != null || !Touched(0)) return;
         SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, 0);
@@ -120,9 +129,13 @@ internal static class SideChoice
 
     internal static void TriggerHostRejoinFromRemote(ProcessDataContainer boxA)
     {
-        if (!_sameCredit || _curtain != null) return;
+        if (!DualProcessHost.IsSplit || _curtain != null) return;
         var select = Select(boxA);
-        if (select == null || !Choosing(select, 0)) return;
+        var peer = DualProcessHost.PeerState;
+        if (select == null || !select.IsEntry(0) || !Choosing(select, 0) || select.IsConnectionFolder()
+            || GameManager.IsCourseMode || GameManager.IsEventMode || GameManager.IsTutorial) return;
+        if (peer is not { IsEntry: true, ChoosingMusic: true } || peer.IsFreedomMode != GameManager.IsFreedomMode) return;
+        if (LocalTracks() != $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}") return;
         SoundManager.PlaySE(Cue.SE_SYS_FIX, 0);
         TriggerHostRejoin(boxA, select);
     }
@@ -133,18 +146,19 @@ internal static class SideChoice
         var captured = select;
         DualProcessHost.RequestRejoin(() =>
         {
-            _sameCredit = false;
             var cur = Select(boxA) ?? captured;
-            if (cur != null) Leave(cur, boxA, true);
+            if (cur != null) Leave(cur, boxA, new MusicSelectProcess(boxA));
         });
     }
 
     internal static void FrameSidecar(ProcessDataContainer boxB, SideSnapshot.HeartbeatPayload peer)
     {
         var select = Select(boxB);
-        var here = select != null && Choosing(select, 1);
+        var eligible = select != null && select.IsEntry(1) && peer is { IsEntry: true }
+            && !GameManager.IsCourseMode && !GameManager.IsEventMode && !GameManager.IsTutorial && !select.IsConnectionFolder();
+        var here = eligible && Choosing(select, 1);
         var offer = ResolveSplitOffer(here, peer, out var even);
-        Show(1, select, offer, suppressBottomUi: IsSelectPage(select, 1), allowClock: true);
+        Show(1, select, offer, suppressBottomUi: eligible && IsSelectPage(select, 1), allowClock: true);
 
         if (!here || _curtain != null || !Touched(1)) return;
         SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, 1);
@@ -155,10 +169,10 @@ internal static class SideChoice
 
     private static Offer ResolveSplitOffer(bool here, SideSnapshot.HeartbeatPayload peer, out bool even)
     {
-        var peerChoosing = peer is { ChoosingMusic: true };
+        var peerChoosing = peer is { IsEntry: true, ChoosingMusic: true };
         var peerTracks = peer != null ? $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}" : string.Empty;
         var both = here && peerChoosing;
-        even = both && LocalTracks() == peerTracks;
+        even = both && peer.IsFreedomMode == GameManager.IsFreedomMode && LocalTracks() == peerTracks;
         return !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
     }
 
@@ -171,13 +185,107 @@ internal static class SideChoice
         var offer = eligible && Choosing(select, 0) && Choosing(select, 1);
         for (var player = 0; player < 2; player++)
             Show(player, select, offer ? Offer.Apart : Offer.None, suppressBottomUi: eligible && IsSelectPage(select, player), allowClock: bothEntered);
-        if (!offer || !(Touched(0) || Touched(1))) return;
-        for (var player = 0; player < 2; player++) SoundManager.PlaySE(Cue.SE_SYS_FIX, player);
-        Behind(Leave(select, box, true), curtain =>
+
+        if (offer && (Touched(0) || Touched(1)))
         {
-            _sameCredit = true;
-            DualSideRuntime.Part(curtain, ((GameObject[])Curtains.GetValue(curtain))[1].transform);
-        });
+            HideIdlePlates();
+            for (var player = 0; player < 2; player++) SoundManager.PlaySE(Cue.SE_SYS_FIX, player);
+            Behind(Leave(select, box, new MusicSelectProcess(box)), curtain =>
+                DualSideRuntime.Part(curtain, ((GameObject[])Curtains.GetValue(curtain))[1].transform));
+            return;
+        }
+
+        UpdateSoloIdleSplit(box, select);
+    }
+
+    private static void UpdateSoloIdleSplit(ProcessDataContainer box, MusicSelectProcess select)
+    {
+        var udm = Singleton<UserDataManager>.Instance;
+        var entry0 = udm?.GetUserData(0)?.IsEntry ?? false;
+        var entry1 = udm?.GetUserData(1)?.IsEntry ?? false;
+        if (entry0 == entry1 || !DualProcessHost.IsSidecarReady || _curtain != null
+            || GameManager.IsCourseMode || GameManager.IsEventMode || GameManager.IsTutorial)
+        {
+            HideIdlePlates();
+            return;
+        }
+
+        var monitors = FindPleaseWaitMonitors(box);
+        if (monitors is not { Length: >= 2 })
+        {
+            HideIdlePlates();
+            return;
+        }
+
+        if (entry0)
+        {
+            // 1P solo -> idle right screen (2P) can open standalone 2P Advertise at any time without interrupting 1P.
+            IdlePlates[0]?.Hide();
+            var m = monitors[1];
+            if (!IsIdleMonitorUsable(m))
+            {
+                IdlePlates[1]?.Hide();
+                return;
+            }
+            ShowIdlePlate(1, m);
+            if (!Touched(1)) return;
+            SoundManager.PlaySE(Cue.SE_SYS_FIX, 1);
+            HideIdlePlates();
+            DualProcessHost.OpenSidecarStandalone();
+            return;
+        }
+
+        // 2P solo -> idle left screen (1P) only offers split while 2P is on genre/music select so 2P can be handed off cleanly.
+        IdlePlates[1]?.Hide();
+        var leftMon = monitors[0];
+        if (select == null || !Choosing(select, 1) || select.IsConnectionFolder() || !IsIdleMonitorUsable(leftMon))
+        {
+            IdlePlates[0]?.Hide();
+            return;
+        }
+        ShowIdlePlate(0, leftMon);
+        if (!Touched(0)) return;
+        SoundManager.PlaySE(Cue.SE_SYS_FIX, 0);
+        HideIdlePlates();
+        Behind(Leave(select, box, new AdvertiseProcess(box)), curtain =>
+            DualProcessHost.PartToHostAdvertise(curtain, ((GameObject[])Curtains.GetValue(curtain))[1].transform));
+    }
+
+    private static PleaseWaitMonitor[] FindPleaseWaitMonitors(ProcessDataContainer box)
+    {
+        if (box?.processManager == null || PleaseWaitMonitorsField == null) return null;
+        foreach (var step in GameHandles.ProcessList(box.processManager))
+        {
+            if (step.State == ProcessManager.ProcessState.Released) continue;
+            if (step.Process is PleaseWaitProcess pw)
+                return PleaseWaitMonitorsField.GetValue(pw) as PleaseWaitMonitor[];
+        }
+        return null;
+    }
+
+    private static Transform GetPleaseWaitMain(PleaseWaitMonitor monitor) =>
+        monitor == null ? null
+        : (MonitorMainField?.GetValue(monitor) as Component)?.transform ?? monitor.transform.Find("Canvas/Main");
+
+    private static bool IsIdleMonitorUsable(PleaseWaitMonitor monitor)
+    {
+        if (monitor == null || !monitor.gameObject.activeInHierarchy || monitor._isDispButton) return false;
+        var main = GetPleaseWaitMain(monitor);
+        return main != null && main.gameObject.activeSelf;
+    }
+
+    private static void ShowIdlePlate(int side, PleaseWaitMonitor monitor)
+    {
+        var plate = IdlePlates[side];
+        if (plate == null || plate.Monitor != monitor)
+            plate = IdlePlates[side] = new IdlePlate(monitor);
+        plate.Show();
+    }
+
+    private static void HideIdlePlates()
+    {
+        IdlePlates[0]?.Hide();
+        IdlePlates[1]?.Hide();
     }
 
     private static string LocalTracks() =>
@@ -230,7 +338,7 @@ internal static class SideChoice
         _behind = () => what(curtain);
     }
 
-    private static FadeProcess Leave(MusicSelectProcess select, ProcessDataContainer box, bool goesOn)
+    private static FadeProcess Leave(MusicSelectProcess select, ProcessDataContainer box, ProcessBase next)
     {
         KeepPlace(select);
         if (GameManager.IsFreedomMode) GameManager.PauseFreedomModeTimer(true);
@@ -240,7 +348,7 @@ internal static class SideChoice
         SoundManager.PreviewEnd();
         SoundManager.StopBGM(2);
         GameHandles.MusicMainSeq.SetValue(select, Enum.Parse(GameHandles.MusicMainSeq.FieldType, "Release"));
-        var curtain = goesOn ? new FadeProcess(box, select, new MusicSelectProcess(box)) : new FadeProcess(box, select);
+        var curtain = next != null ? new FadeProcess(box, select, next) : new FadeProcess(box, select);
         box.processManager.AddProcess(curtain);
         return curtain;
     }
@@ -440,6 +548,63 @@ internal static class SideChoice
                 var want = !suppress && img.texture != null;
                 if (holder.gameObject.activeSelf != want) holder.gameObject.SetActive(want);
             }
+        }
+    }
+
+    private sealed class IdlePlate
+    {
+        private const float AtY = -352f;
+        internal readonly PleaseWaitMonitor Monitor;
+        private readonly GameObject _root;
+        private readonly Image _face;
+        private bool _visible;
+        private float _since;
+
+        internal IdlePlate(PleaseWaitMonitor monitor)
+        {
+            Monitor = monitor;
+            var main = GetPleaseWaitMain(monitor) ?? throw new MissingMemberException("PleaseWaitMonitor Main");
+            _root = new GameObject("SinmaiDualSide.IdlePlateRoot", typeof(RectTransform)) { layer = main.gameObject.layer };
+            var rt = (RectTransform)_root.transform;
+            rt.SetParent(main, false);
+            rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = Vector2.zero;
+
+            var front = _root.AddComponent<Canvas>();
+            front.overrideSorting = true;
+            var parentCanvas = main.GetComponentInParent<Canvas>();
+            if (parentCanvas != null) front.sortingLayerID = parentCanvas.sortingLayerID;
+            front.sortingOrder = 32000;
+
+            var go = new GameObject("Plate", typeof(RectTransform)) { layer = main.gameObject.layer };
+            var pt = (RectTransform)go.transform;
+            pt.SetParent(_root.transform, false);
+            pt.anchorMin = pt.anchorMax = pt.pivot = new Vector2(0.5f, 0.5f);
+            pt.anchoredPosition = new Vector2(0, AtY);
+            _face = go.AddComponent<Image>();
+            _face.raycastTarget = false;
+            _face.sprite = Face(Offer.Apart);
+            _face.SetNativeSize();
+            _root.SetActive(false);
+        }
+
+        internal void Hide()
+        {
+            _visible = false;
+            if (_root) _root.SetActive(false);
+        }
+
+        internal void Show()
+        {
+            if (!_root) return;
+            if (!_visible)
+            {
+                _visible = true;
+                _since = Time.unscaledTime;
+                _root.SetActive(true);
+            }
+            var grown = Mathf.Clamp01((Time.unscaledTime - _since) / 0.18f);
+            _face.transform.localScale = Vector3.one * (0.7f + 0.3f * Mathf.Sin(grown * Mathf.PI * 0.62f) / Mathf.Sin(Mathf.PI * 0.62f));
         }
     }
 }

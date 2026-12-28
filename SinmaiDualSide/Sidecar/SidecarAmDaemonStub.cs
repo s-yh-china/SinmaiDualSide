@@ -190,9 +190,10 @@ internal static class SidecarAmDaemonStub
         PatchGetter(h, typeof(Manager.Credit), nameof(Manager.Credit.Remain), nameof(GetCreditRemain));
         PatchGetter(h, typeof(Manager.Credit), nameof(Manager.Credit.CoinToCredit), nameof(GetCoinToCredit));
         PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.IsFreePlay), Type.EmptyTypes, nameof(GetCreditFreePlay));
-        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.IsGameCostEnough), Type.EmptyTypes, nameof(RetTrue));
-        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.IsGameCostEnoughFreedom), Type.EmptyTypes, nameof(RetTrue));
-        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.IsAddCoinNow), Type.EmptyTypes, nameof(RetFalse));
+        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.IsGameCostEnough), Type.EmptyTypes, nameof(GetGameCostEnough));
+        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.IsGameCostEnoughFreedom), Type.EmptyTypes, nameof(GetGameCostEnoughFreedom));
+        PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.IsZero), Type.EmptyTypes, nameof(GetCreditIsZero));
+        PatchGetter(h, typeof(Manager.Credit), nameof(Manager.Credit.AddableCoin), nameof(RetInt0));
         PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.GameCostEnoughPlay), Type.EmptyTypes, nameof(RetInt1));
         PatchPrefix(h, typeof(Manager.Credit), nameof(Manager.Credit.GameCostEnoughFreedom), Type.EmptyTypes, nameof(RetInt2));
 
@@ -203,7 +204,6 @@ internal static class SidecarAmDaemonStub
         PatchNoOp(h, typeof(Manager.Accounting), nameof(Manager.Accounting.terminate));
         PatchNoOp(h, typeof(AimeReaderManager), nameof(AimeReaderManager.Initialize));
         PatchNoOp(h, typeof(AimeReaderManager), nameof(AimeReaderManager.Execute));
-        PatchNoOp(h, typeof(AimeReaderManager), nameof(AimeReaderManager.EnableRead), [typeof(bool), typeof(bool)]);
         PatchNoOp(h, typeof(Manager.Network), nameof(Manager.Network.initialize));
         PatchNoOp(h, typeof(Manager.Network), nameof(Manager.Network.execute));
         PatchNoOp(h, typeof(Manager.Network), nameof(Manager.Network.terminate));
@@ -385,6 +385,9 @@ internal static class SidecarAmDaemonStub
     private static bool GetCreditRemain(ref int __result) { __result = AuthState.CreditRemain; return false; }
     private static bool GetCoinToCredit(ref int __result) { __result = Math.Max(1, AuthState.CoinToCredit); return false; }
     private static bool GetCreditFreePlay(ref bool __result) { __result = AuthState.CreditFreePlay; return false; }
+    private static bool GetGameCostEnough(ref bool __result) { __result = AuthState.CreditFreePlay || AuthState.CreditNow >= 1; return false; }
+    private static bool GetGameCostEnoughFreedom(ref bool __result) { __result = AuthState.CreditFreePlay || AuthState.CreditNow >= 2; return false; }
+    private static bool GetCreditIsZero(ref bool __result) { __result = !AuthState.CreditFreePlay && AuthState.CreditNow <= 0 && AuthState.CreditRemain <= 0; return false; }
 
     private static bool OnErrorSet(int __0, ref bool __result) { SidecarRole.Warn($"Suppressed AMDaemon.Error.Set({__0})"); __result = true; return false; }
     private static bool OnSeqIsPlaying(int __0, ref bool __result) { __result = __0 is 0 or 1 && SeqPlaying[__0]; return false; }

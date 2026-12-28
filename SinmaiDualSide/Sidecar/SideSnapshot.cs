@@ -2,6 +2,7 @@ using System.Collections;
 using System.Reflection;
 using AMDaemon;
 using AMDaemon.Allnet;
+using DB;
 using HarmonyLib;
 using MAI2.Util;
 using Manager;
@@ -63,6 +64,9 @@ internal static class SideSnapshot
         internal bool IsAliveAime;
         internal int CreditNow, CreditRemain, CoinToCredit;
         internal bool CreditFreePlay;
+        internal int AdvVol;
+        internal bool IsEventMode;
+        internal int EventModeTrack;
         internal OperationData OperationData;
         internal int HostX, HostY, HostW, HostH;
     }
@@ -99,6 +103,7 @@ internal static class SideSnapshot
         internal bool AtTitle;
         internal bool BusyTitle;
         internal bool IsEntry;
+        internal bool IsFreedomMode;
         internal bool IsOnline;
         internal int CreditNow, CreditRemain, CoinToCredit;
         internal bool CreditFreePlay;
@@ -140,6 +145,9 @@ internal static class SideSnapshot
             CreditRemain = SafeRead(() => am?.Credit?.Remain ?? 0, 0),
             CoinToCredit = SafeRead(() => am?.Credit?.CoinToCredit ?? 1, 1),
             CreditFreePlay = SafeRead(() => am?.Credit?.IsFreePlay() ?? false, false),
+            AdvVol = SafeRead(() => (int)(am?.Backup?.gameSetting?.AdvVol ?? AdvertiseVolumeID._100), (int)AdvertiseVolumeID._100),
+            IsEventMode = SafeRead(() => am?.Backup?.gameSetting?.IsEventMode ?? false, false),
+            EventModeTrack = SafeRead(() => (int)(am?.Backup?.gameSetting?.EventModeTrack ?? EventModeMusicCountID._1), (int)EventModeMusicCountID._1),
             OperationData = op != null ? OpDataField?.GetValue(op) as OperationData : null,
             HostX = hostX, HostY = hostY, HostW = hostW, HostH = hostH
         };
@@ -171,6 +179,14 @@ internal static class SideSnapshot
         a.CoinToCredit = p.CoinToCredit;
         a.CreditFreePlay = p.CreditFreePlay;
 
+        var backup = SingletonStateMachine<AmManager, AmManager.EState>.Instance?.Backup?.gameSetting;
+        if (backup != null)
+        {
+            backup.AdvVol = (AdvertiseVolumeID)p.AdvVol;
+            backup.IsEventMode = p.IsEventMode;
+            backup.EventModeTrack = (EventModeMusicCountID)p.EventModeTrack;
+        }
+
         var op = Singleton<OperationManager>.Instance;
         if (op != null)
         {
@@ -200,6 +216,13 @@ internal static class SideSnapshot
             RefreshOperationManagers(includeScoreRanking: true);
         }
         return p;
+    }
+
+    internal static void SyncSidecarOnlineState(bool isOnline)
+    {
+        var op = Singleton<OperationManager>.Instance;
+        var dl = op != null ? OpDownloaderField?.GetValue(op) : null;
+        if (dl != null) DlIsOnlineField?.SetValue(dl, isOnline);
     }
 
     internal static void RefreshOperationManagers(bool includeScoreRanking)

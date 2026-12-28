@@ -7,6 +7,7 @@ internal static class SidecarRuntime
     {
         SidecarWindow.InstallSidecarGuards(h);
         SidecarAmDaemonStub.Install(h);
+        SidecarServiceProxy.InstallSidecar(h);
         SidecarSession.Install(h);
         SidecarBootstrap.Install(h);
         SidecarRole.Log("SidecarRuntime installed");

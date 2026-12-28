@@ -28,6 +28,8 @@ internal static class SidecarSession
     private static ProcessDataContainer _box;
     private static bool _isReady;
     private static bool _waitingFirstFrame;
+    private static bool _waitingStandaloneFrame;
+    private static bool _wasAtTitle;
     private static bool _windowVisible;
     private static int _hostX, _hostY, _hostW, _hostH;
     private static float _nextHeartbeatAt;
@@ -99,7 +101,7 @@ internal static class SidecarSession
             SidecarWindow.Hide();
             Application.targetFrameRate = 10;
         }
-        _link = new SidecarIpcLink(isServer: false, SidecarRole.Port);
+        _link = new SidecarIpcLink(isServer: false, SidecarRole.Port, SidecarServiceProxy.SidecarFastPacketHandler);
         _link.Start();
         var pidBytes = BitConverter.GetBytes(System.Diagnostics.Process.GetCurrentProcess().Id);
         _link.Send(IpcMsgType.Hello, pidBytes);
@@ -128,21 +130,28 @@ internal static class SidecarSession
         GameDiagnostics.RecordFrame(Time.unscaledDeltaTime * 1000f);
         SideChoice.FrameSidecar(_box, PeerState);
 
-        if (_waitingFirstFrame && IsMusicSelectVisible())
+        if (_waitingFirstFrame && (_waitingStandaloneFrame ? IsAtTitle() : IsMusicSelectVisible()))
         {
+            var standalone = _waitingStandaloneFrame;
             _waitingFirstFrame = false;
+            _waitingStandaloneFrame = false;
             ShowOverlay();
+            SendHeartbeat();
             _link.Send(IpcMsgType.PartReady);
-            SidecarRole.Log("2P MusicSelect ready -> overlay shown & PartReady sent");
+            SidecarRole.Log(standalone
+                ? "2P standalone Advertise ready -> overlay shown & PartReady sent"
+                : "2P MusicSelect ready -> overlay shown & PartReady sent");
         }
 
-        // Detect 2P finishing credit and returning to Advertise/title.
-        if (!_waitingFirstFrame && IsAtTitle())
+        // Stay active on 2P Advertise/title after finishing a credit so 2P can independently re-enter while 1P plays;
+        // Host coordinates returning both sides to single-process once both are idle at title.
+        var atTitle = !_waitingFirstFrame && IsAtTitle();
+        if (atTitle && !_wasAtTitle)
         {
-            SidecarRole.Log("2P credit reached title -> ending Sidecar session");
-            EndSessionToStandby(notifyEnded: true, DualSideSplitExitReason.SideEnded);
-            return;
+            SidePhaseTracker.ResetSide(1);
+            SidecarRole.Log("2P credit returned to title -> staying on standalone 2P title for re-entry");
         }
+        _wasAtTitle = atTitle;
 
         var now = Time.unscaledTime;
         if (now >= _nextHeartbeatAt)
@@ -150,6 +159,19 @@ internal static class SidecarSession
             _nextHeartbeatAt = now + 0.1f;
             SendHeartbeat();
         }
+    }
+
+    internal static void SendAimeControl(bool enable, bool isDispQr, byte action)
+    {
+        if (_link is not { IsConnected: true }) return;
+        _link.Send(IpcMsgType.AimeControl, [enable ? (byte)1 : (byte)0, isDispQr ? (byte)1 : (byte)0, action]);
+    }
+
+    internal static bool SendCreditPayRequest(byte[] req)
+    {
+        if (_link is not { IsConnected: true }) return false;
+        _link.Send(IpcMsgType.CreditPayRequest, req);
+        return true;
     }
 
     internal static void RequestRejoin()
@@ -197,8 +219,19 @@ internal static class SidecarSession
                     BeginSession(pkt.Payload);
                     break;
 
+                case IpcMsgType.StandaloneOpen:
+                    BeginStandalone(pkt.Payload);
+                    break;
+
                 case IpcMsgType.RejoinRequest:
-                    CompleteRejoinToHost();
+                    if (!IsAtTitle() && (Singleton<UserDataManager>.Instance.GetUserData(1)?.IsEntry ?? false))
+                        CompleteRejoinToHost();
+                    else
+                        EndSessionToStandby(notifyEnded: false, DualSideSplitExitReason.Aborted);
+                    break;
+
+                case IpcMsgType.AimeState:
+                    SidecarServiceProxy.SidecarHandleAimeState(pkt.Payload);
                     break;
 
                 case IpcMsgType.Heartbeat:
@@ -208,10 +241,9 @@ internal static class SidecarSession
                     {
                         var a = SidecarAmDaemonStub.AuthState;
                         a.IsOnline = PeerState.IsOnline;
-                        a.CreditNow = PeerState.CreditNow;
-                        a.CreditRemain = PeerState.CreditRemain;
                         a.CoinToCredit = PeerState.CoinToCredit;
-                        a.CreditFreePlay = PeerState.CreditFreePlay;
+                        SideSnapshot.SyncSidecarOnlineState(PeerState.IsOnline);
+                        SidecarServiceProxy.SidecarSyncCoinHeartbeat(PeerState.CreditNow, PeerState.CreditRemain, PeerState.CreditFreePlay);
                     }
                     break;
 
@@ -247,6 +279,7 @@ internal static class SidecarSession
 
         Singleton<NotesListManager>.Instance.CreateScore();
         SideSound.Split(true);
+        SidecarServiceProxy.SidecarResetAimeState();
 
         var pm = _box.processManager;
         pm.AddProcess(new CommonProcess(_box), 10);
@@ -261,9 +294,48 @@ internal static class SidecarSession
 
         IsSessionActive = true;
         _waitingFirstFrame = true;
+        _waitingStandaloneFrame = false;
+        _wasAtTitle = false;
         _wantTrackSkip = false;
         _nextHeartbeatAt = 0f;
         SidecarRole.Log($"BeginSession initialized in {sw.ElapsedMilliseconds}ms (track={GameManager.MusicTrackNumber}, user={Singleton<UserDataManager>.Instance.GetUserData(1)?.Detail?.UserName})");
+        DualSideApi.RaiseSplitEntered();
+    }
+
+    private static void BeginStandalone(byte[] rectBytes)
+    {
+        var sw = Stopwatch.StartNew();
+        Application.targetFrameRate = -1;
+        ClearActiveProcesses();
+
+        if (rectBytes is { Length: >= 16 })
+        {
+            UpdateHostRect(
+                BitConverter.ToInt32(rectBytes, 0),
+                BitConverter.ToInt32(rectBytes, 4),
+                BitConverter.ToInt32(rectBytes, 8),
+                BitConverter.ToInt32(rectBytes, 12));
+        }
+
+        GameHandles.EmptySeat(0);
+        GameHandles.EmptySeat(1);
+        SidePhaseTracker.ResetSide(1);
+        SideSound.Split(true);
+        SidecarServiceProxy.SidecarResetAimeState();
+
+        var pm = _box.processManager;
+        pm.AddProcess(new CommonProcess(_box), 10);
+        pm.AddProcess(new AdvertiseProcess(_box), 20);
+        pm.Update();
+        SplitGuards.HideBootOverlays(_box.RightMonitor);
+
+        IsSessionActive = true;
+        _waitingFirstFrame = true;
+        _waitingStandaloneFrame = true;
+        _wasAtTitle = true;
+        _wantTrackSkip = false;
+        _nextHeartbeatAt = 0f;
+        SidecarRole.Log($"BeginStandalone initialized in {sw.ElapsedMilliseconds}ms");
         DualSideApi.RaiseSplitEntered();
     }
 
@@ -282,9 +354,13 @@ internal static class SidecarSession
         var wasActive = IsSessionActive;
         IsSessionActive = false;
         _waitingFirstFrame = false;
+        _waitingStandaloneFrame = false;
+        _wasAtTitle = false;
         _wantTrackSkip = false;
         PeerState = null;
         PublicPeerState = null;
+        SidecarServiceProxy.SidecarResetAimeState();
+        SendAimeControl(false, false, 0);
         SoundManager.StopAll();
         ClearActiveProcesses();
         GameHandles.EmptySeat(0);
@@ -421,7 +497,8 @@ internal static class SidecarSession
             ChoosingMusic = choosing,
             AtTitle = atTitle,
             BusyTitle = busyTitle,
-            IsEntry = Singleton<UserDataManager>.Instance.GetUserData(1)?.IsEntry ?? false
+            IsEntry = Singleton<UserDataManager>.Instance.GetUserData(1)?.IsEntry ?? false,
+            IsFreedomMode = GameManager.IsFreedomMode
         };
         _link?.Send(IpcMsgType.Heartbeat, ObjectGraphCodec.Serialize(hb));
     }
