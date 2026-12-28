@@ -65,8 +65,13 @@ internal static class SideSnapshot
         internal int CreditNow, CreditRemain, CoinToCredit;
         internal bool CreditFreePlay;
         internal int AdvVol;
+        internal bool IsStandardSettingMachine;
+        internal int MachineGroupID;
         internal bool IsEventMode;
         internal int EventModeTrack;
+        internal bool IsContinue;
+        internal bool IsDressCode;
+        internal int GuestPlayTrack;
         internal OperationData OperationData;
         internal int HostX, HostY, HostW, HostH;
     }
@@ -247,8 +252,13 @@ internal static class SideSnapshot
             CoinToCredit = SafeRead(() => am?.Credit?.CoinToCredit ?? 1, 1),
             CreditFreePlay = SafeRead(() => am?.Credit?.IsFreePlay() ?? false, false),
             AdvVol = SafeRead(() => (int)(am?.Backup?.gameSetting?.AdvVol ?? AdvertiseVolumeID._100), (int)AdvertiseVolumeID._100),
+            IsStandardSettingMachine = SafeRead(() => am?.Backup?.gameSetting?.IsStandardSettingMachine ?? false, false),
+            MachineGroupID = SafeRead(() => (int)(am?.Backup?.gameSetting?.MachineGroupID ?? 0), 0),
             IsEventMode = SafeRead(() => am?.Backup?.gameSetting?.IsEventMode ?? false, false),
             EventModeTrack = SafeRead(() => (int)(am?.Backup?.gameSetting?.EventModeTrack ?? EventModeMusicCountID._1), (int)EventModeMusicCountID._1),
+            IsContinue = SafeRead(() => am?.Backup?.gameSetting?.IsContinue ?? true, true),
+            IsDressCode = SafeRead(() => am?.Backup?.gameSetting?.IsDressCode ?? false, false),
+            GuestPlayTrack = SafeRead(() => am?.Backup?.gameSetting?.GuestPlayTrack ?? 3, 3),
             OperationData = op != null ? OpDataField?.GetValue(op) as OperationData : null,
             HostX = hostX, HostY = hostY, HostW = hostW, HostH = hostH
         };
@@ -284,8 +294,13 @@ internal static class SideSnapshot
         if (backup != null)
         {
             backup.AdvVol = (AdvertiseVolumeID)p.AdvVol;
+            backup.IsStandardSettingMachine = p.IsStandardSettingMachine;
+            backup.MachineGroupID = (MachineGroupID)p.MachineGroupID;
             backup.IsEventMode = p.IsEventMode;
             backup.EventModeTrack = (EventModeMusicCountID)p.EventModeTrack;
+            backup.IsContinue = p.IsContinue;
+            backup.IsDressCode = p.IsDressCode;
+            backup.GuestPlayTrack = p.GuestPlayTrack > 0 ? p.GuestPlayTrack : 3;
         }
 
         var op = Singleton<OperationManager>.Instance;
