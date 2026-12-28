@@ -130,7 +130,8 @@ internal static class SidecarSession
 
         SidecarWindow.UpdateSchedulingPriority(GameHandles.IsInSong(1), PeerState?.InSong ?? false);
         GameDiagnostics.RecordFrame(Time.unscaledDeltaTime * 1000f);
-        SideChoice.FrameSidecar(_box, PeerState);
+        try { SideChoice.FrameSidecar(_box, PeerState); }
+        catch (Exception ex) { SidecarRole.Error($"SideChoice error: {ex}"); }
 
         if (_waitingFirstFrame && (_waitingStandaloneFrame ? IsAtTitle() : IsMusicSelectVisible()))
         {

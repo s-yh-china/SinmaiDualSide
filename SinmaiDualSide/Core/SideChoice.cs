@@ -27,15 +27,15 @@ internal static class SideChoice
     private const float HoldDrainSeconds = 0.25f;
     private const float CueRearmThreshold = 0.9f;
     private const float PeerSmoothSpeed = 8f;
-    private const float PlateAtY = -352f, BarAtY = PlateAtY - 56f, ClockY = -486f;
+    private const float PlateAtY = -352f, ClockY = -480f;
 
     private static readonly Color32 P1Pink = new(255, 94, 156, 255);
     private static readonly Color32 P2Blue = new(46, 168, 255, 255);
-    private static readonly Color32 BarFillColor = new(16, 28, 52, 215);
+    private static readonly Color32 RingTrackColor = new(18, 32, 60, 175);
     private static readonly Color32 ClockFillColor = new(20, 48, 96, 225);
     private static readonly Color32 CapsuleEdgeColor = new(255, 255, 255, 238);
 
-    private static readonly Area[] Touch = [Area.E5, Area.D5];
+    private static readonly Area[] Touch = [Area.D5];
 
     private static readonly FieldInfo Extra = Need("_extraSlotFlag"),
         SongSort = Need("_musicSortSetting"), PlayStatus = Need("_playStatusSetting"), Curtains = AccessTools.Field(typeof(FadeProcess), "fadeObject");
@@ -80,7 +80,11 @@ internal static class SideChoice
         _curtain = null;
         _behind = null;
         ResetPairHolds(keepRejoinFlag: false);
+        Plates[0]?.Hide();
+        Plates[1]?.Hide();
+        Plates[0] = Plates[1] = null;
         HideIdlePlates();
+        IdlePlates[0] = IdlePlates[1] = null;
     }
 
     private static void HideCopyrightUnderPlate(MusicChainCardObejct __instance, RawImage ____copyRightImage)
@@ -404,7 +408,7 @@ internal static class SideChoice
     private static void ShowIdlePlate(int side, PleaseWaitMonitor monitor, float progress)
     {
         var plate = IdlePlates[side];
-        if (plate == null || plate.Monitor != monitor)
+        if (plate == null || !plate.IsAlive || plate.Monitor != monitor)
             plate = IdlePlates[side] = new IdlePlate(monitor, side);
         plate.Show(progress);
     }
@@ -552,9 +556,14 @@ internal static class SideChoice
     {
         var monitor = select?.MonitorArray[player];
         var plate = Plates[player];
-        if (monitor == null) { plate?.Hide(); return; }
+        if (monitor == null)
+        {
+            if (plate is { IsAlive: true }) plate.Hide();
+            else Plates[player] = null;
+            return;
+        }
         var freedom = allowClock && GameManager.IsFreedomMode && GameManager.IsFreedomCountDown && GameManager.GetFreedomModeMSec() > 0;
-        if (plate == null || plate.Monitor != monitor)
+        if (plate == null || !plate.IsAlive || plate.Monitor != monitor)
         {
             if (offer == Offer.None && !freedom && !suppressBottomUi) return;
             plate = Plates[player] = new Plate(monitor);
@@ -620,6 +629,47 @@ internal static class SideChoice
         return Capsules[key] = sprite;
     }
 
+    // Hollow capsule halo that hugs the outer white border of the 300x96 button (body ~258x88) for Radial360 TouchHold fill.
+    private static Sprite RingCapsule(int w, int h, float innerW, float innerH, float thickness, float glow)
+    {
+        var key = $"ring:{w}x{h}:{innerW}x{innerH}:{thickness}:{glow}";
+        if (Capsules.TryGetValue(key, out var cached)) return cached;
+        var tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
+        {
+            hideFlags = HideFlags.HideAndDontSave,
+            filterMode = FilterMode.Bilinear,
+            wrapMode = TextureWrapMode.Clamp
+        };
+        var pixels = new Color32[w * h];
+        var cx = w * 0.5f;
+        var cy = h * 0.5f;
+        var rIn = innerH * 0.5f;
+        var halfStraight = Mathf.Max(0f, (innerW - innerH) * 0.5f);
+        for (var y = 0; y < h; y++)
+        {
+            var dy = y + 0.5f - cy;
+            for (var x = 0; x < w; x++)
+            {
+                var dx = Mathf.Max(0f, Mathf.Abs(x + 0.5f - cx) - halfStraight);
+                var dist = Mathf.Sqrt(dx * dx + dy * dy) - rIn;
+                // Keep 3px inner overlap so the button's white sticker border sits flush on top with zero seam.
+                var innerA = Mathf.Clamp01((dist + 3f) * 0.5f + 0.5f);
+                float outerA;
+                if (dist <= thickness) outerA = 1f;
+                else if (glow > 0f) outerA = Mathf.Clamp01(1f - (dist - thickness) / glow);
+                else outerA = Mathf.Clamp01(0.5f - (dist - thickness));
+                var alpha = innerA * outerA * outerA;
+                if (alpha <= 0.004f) { pixels[y * w + x] = default; continue; }
+                pixels[y * w + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(255f * alpha));
+            }
+        }
+        tex.SetPixels32(pixels);
+        tex.Apply(false, true);
+        var sprite = Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f));
+        sprite.hideFlags = HideFlags.HideAndDontSave;
+        return Capsules[key] = sprite;
+    }
+
     private static GameObject Child(Transform parent, string name, Vector2 at)
     {
         var child = new GameObject(name, typeof(RectTransform)) { layer = parent.gameObject.layer };
@@ -647,64 +697,80 @@ internal static class SideChoice
         return _clockFont;
     }
 
-    private sealed class HoldBar
+    // TouchHold-style capsule halo around the button: dual mode fills left half clockwise (1P pink) and right half
+    // counter-clockwise (2P blue) from 6 o'clock meeting at 12 o'clock; solo mode fills a full 360° clockwise halo.
+    private sealed class HoldRing
     {
         private readonly GameObject _root;
         private readonly Image _left, _right;
+        private readonly bool _dual;
 
-        internal HoldBar(Transform parent, Vector2 at, bool dual, int singleSide)
+        internal HoldRing(Transform parent, Vector2 at, bool dual, int singleSide)
         {
-            _root = Child(parent, "HoldBar", at);
-            var frame = _root.AddComponent<Image>();
-            frame.sprite = Capsule(504, 28, 3f, BarFillColor, CapsuleEdgeColor);
-            frame.raycastTarget = false;
-            ((RectTransform)_root.transform).sizeDelta = new Vector2(252f, 14f);
+            _dual = dual;
+            _root = Child(parent, "HoldRing", at);
+            var size = new Vector2(316f, 128f);
+            // 2x supersampled hollow capsule ring matching the 258x88 button silhouette (516x176 in 2x pixels).
+            var trackSprite = RingCapsule(632, 256, 514f, 174f, 16f, 4f);
+            var fillSprite = RingCapsule(632, 256, 514f, 174f, 16f, 10f);
 
-            var fillSprite = Capsule(240, 20, 0f, Color.white, Color.white);
+            var track = _root.AddComponent<Image>();
+            track.sprite = trackSprite;
+            track.color = RingTrackColor;
+            track.raycastTarget = false;
+            ((RectTransform)_root.transform).sizeDelta = size;
+
             if (dual)
             {
-                _left = MakeFill(_root.transform, "FillL", new Vector2(-62f, 0f), new Vector2(120f, 10f), fillSprite, P1Pink, Image.OriginHorizontal.Left);
-                _right = MakeFill(_root.transform, "FillR", new Vector2(62f, 0f), new Vector2(120f, 10f), fillSprite, P2Blue, Image.OriginHorizontal.Right);
-                var divider = Child(_root.transform, "Divider", Vector2.zero).AddComponent<Image>();
-                divider.color = new Color32(255, 255, 255, 210);
-                divider.raycastTarget = false;
-                ((RectTransform)divider.transform).sizeDelta = new Vector2(2f, 10f);
+                _left = MakeRadial(_root.transform, "RingL", size, fillSprite, P1Pink, clockwise: true);
+                _right = MakeRadial(_root.transform, "RingR", size, fillSprite, P2Blue, clockwise: false);
             }
             else
             {
-                _left = MakeFill(_root.transform, "Fill", Vector2.zero, new Vector2(244f, 10f), fillSprite, singleSide == 0 ? P1Pink : P2Blue, Image.OriginHorizontal.Left);
+                _left = MakeRadial(_root.transform, "Ring", size, fillSprite, singleSide == 0 ? P1Pink : P2Blue, clockwise: true);
             }
             _root.SetActive(false);
         }
 
-        private static Image MakeFill(Transform parent, string name, Vector2 at, Vector2 size, Sprite sprite, Color32 color, Image.OriginHorizontal origin)
+        private static Image MakeRadial(Transform parent, string name, Vector2 size, Sprite sprite, Color32 color, bool clockwise)
         {
-            var img = Child(parent, name, at).AddComponent<Image>();
+            var img = Child(parent, name, Vector2.zero).AddComponent<Image>();
             img.sprite = sprite;
             img.color = color;
             img.type = Image.Type.Filled;
-            img.fillMethod = Image.FillMethod.Horizontal;
-            img.fillOrigin = (int)origin;
+            img.fillMethod = Image.FillMethod.Radial360;
+            img.fillOrigin = (int)Image.Origin360.Bottom;
+            img.fillClockwise = clockwise;
             img.fillAmount = 0f;
             img.raycastTarget = false;
             ((RectTransform)img.transform).sizeDelta = size;
             return img;
         }
 
-        internal void Update(float left, float right)
+        internal void Update(float left, float right, float scale)
         {
+            if (!_root) return;
             var active = left > 0f || right > 0f;
             if (_root.activeSelf != active) _root.SetActive(active);
             if (!active) return;
-            _left.fillAmount = Mathf.Clamp01(left);
-            if (_right != null) _right.fillAmount = Mathf.Clamp01(right);
+            _root.transform.localScale = Vector3.one * scale;
+            if (_dual)
+            {
+                if (_left) _left.fillAmount = Mathf.Clamp01(left) * 0.5f;
+                if (_right) _right.fillAmount = Mathf.Clamp01(right) * 0.5f;
+            }
+            else if (_left)
+            {
+                _left.fillAmount = Mathf.Clamp01(left);
+            }
         }
 
         internal void Hide()
         {
+            if (!_root) return;
             if (_root.activeSelf) _root.SetActive(false);
-            _left.fillAmount = 0f;
-            if (_right != null) _right.fillAmount = 0f;
+            if (_left) _left.fillAmount = 0f;
+            if (_right) _right.fillAmount = 0f;
         }
     }
 
@@ -717,9 +783,10 @@ internal static class SideChoice
         internal readonly MusicSelectMonitor Monitor;
         internal readonly Transform MusicChainRoot;
         internal bool SuppressBottomUi { get; private set; }
+        internal bool IsAlive => _root && _face;
         private readonly GameObject _root, _clock;
         private readonly Image _face;
-        private readonly HoldBar _bar;
+        private readonly HoldRing _ring;
         private readonly Text _time;
         private Offer _offer;
         private float _since;
@@ -735,10 +802,11 @@ internal static class SideChoice
             front.overrideSorting = true;
             front.sortingLayerID = main.GetComponentInParent<Canvas>().sortingLayerID;
             front.sortingOrder = 32000;
+            // Ring sits immediately behind the button sprite so the button's white sticker edge cleanly masks the inner rim.
+            _ring = new HoldRing(_root.transform, new Vector2(0, PlateAtY), dual: true, singleSide: 0);
             _face = Child(_root.transform, "Plate", new Vector2(0, PlateAtY)).AddComponent<Image>();
             _face.raycastTarget = false;
             ((RectTransform)_face.transform).sizeDelta = new Vector2(300f, 96f);
-            _bar = new HoldBar(_root.transform, new Vector2(0, BarAtY), dual: true, singleSide: 0);
             _clock = Child(_root.transform, "Clock", new Vector2(0, ClockY));
             var pill = _clock.AddComponent<Image>();
             pill.sprite = Capsule(352, 116, 5f, ClockFillColor, CapsuleEdgeColor);
@@ -762,12 +830,13 @@ internal static class SideChoice
         internal void Hide()
         {
             SetSuppressBottomUi(false);
-            _bar.Hide();
+            _ring.Hide();
             if (_root) _root.SetActive(false);
         }
 
         internal void Show(Offer offer, bool allowClock, float leftProgress, float rightProgress, float localProgress)
         {
+            if (!_root || !_face) return;
             var runs = allowClock && GameManager.IsFreedomMode && GameManager.IsFreedomCountDown;
             var left = runs ? GameManager.GetFreedomModeMSec() : 0;
             var showClock = left > 0;
@@ -775,8 +844,8 @@ internal static class SideChoice
             if (!showPlate && !showClock)
             {
                 _offer = Offer.None;
-                _bar.Hide();
-                if (_root) _root.SetActive(false);
+                _ring.Hide();
+                _root.SetActive(false);
                 return;
             }
 
@@ -790,17 +859,18 @@ internal static class SideChoice
                     _since = Time.unscaledTime;
                     _face.sprite = Face(offer);
                 }
-                _face.transform.localScale = Vector3.one * PlateScale(_since, localProgress);
-                _bar.Update(leftProgress, rightProgress);
+                var scale = PlateScale(_since, localProgress);
+                _face.transform.localScale = Vector3.one * scale;
+                _ring.Update(leftProgress, rightProgress, scale);
             }
             else
             {
                 _offer = Offer.None;
-                _bar.Hide();
+                _ring.Hide();
             }
 
-            _clock.SetActive(showClock);
-            if (!showClock) return;
+            if (_clock) _clock.SetActive(showClock);
+            if (!showClock || !_time) return;
             var totalSec = left * 0.001;
             var second = (int)totalSec;
             if (second == _second) return;
@@ -813,7 +883,7 @@ internal static class SideChoice
         {
             if (SuppressBottomUi == suppress) return;
             SuppressBottomUi = suppress;
-            if (MusicChainRoot == null || CardCopyrightImageField == null) return;
+            if (!MusicChainRoot || CardCopyrightImageField == null) return;
             foreach (var card in MusicChainRoot.GetComponentsInChildren<MusicChainCardObejct>(true))
             {
                 if (CardCopyrightImageField.GetValue(card) is not RawImage img) continue;
@@ -828,9 +898,10 @@ internal static class SideChoice
     private sealed class IdlePlate
     {
         internal readonly PleaseWaitMonitor Monitor;
+        internal bool IsAlive => _root && _face;
         private readonly GameObject _root;
         private readonly Image _face;
-        private readonly HoldBar _bar;
+        private readonly HoldRing _ring;
         private bool _visible;
         private float _since;
 
@@ -845,32 +916,33 @@ internal static class SideChoice
             if (parentCanvas != null) front.sortingLayerID = parentCanvas.sortingLayerID;
             front.sortingOrder = 32000;
 
+            _ring = new HoldRing(_root.transform, new Vector2(0, PlateAtY), dual: false, singleSide: side);
             _face = Child(_root.transform, "Plate", new Vector2(0, PlateAtY)).AddComponent<Image>();
             _face.raycastTarget = false;
             _face.sprite = Face(Offer.Apart);
             ((RectTransform)_face.transform).sizeDelta = new Vector2(300f, 96f);
-            _bar = new HoldBar(_root.transform, new Vector2(0, BarAtY), dual: false, singleSide: side);
             _root.SetActive(false);
         }
 
         internal void Hide()
         {
             _visible = false;
-            _bar.Hide();
+            _ring.Hide();
             if (_root) _root.SetActive(false);
         }
 
         internal void Show(float progress)
         {
-            if (!_root) return;
+            if (!_root || !_face) return;
             if (!_visible)
             {
                 _visible = true;
                 _since = Time.unscaledTime;
                 _root.SetActive(true);
             }
-            _face.transform.localScale = Vector3.one * PlateScale(_since, progress);
-            _bar.Update(progress, 0f);
+            var scale = PlateScale(_since, progress);
+            _face.transform.localScale = Vector3.one * scale;
+            _ring.Update(progress, 0f, scale);
         }
     }
 }
