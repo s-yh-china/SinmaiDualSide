@@ -180,6 +180,13 @@ internal static class SidecarSession
         _link.Send(IpcMsgType.RejoinRequest);
     }
 
+    internal static void SendHeartbeatNow()
+    {
+        if (!IsSessionActive || _link == null) return;
+        _nextHeartbeatAt = Time.unscaledTime + 0.1f;
+        SendHeartbeat();
+    }
+
     internal static bool SendModMessage(byte[] frame)
     {
         if (_link is not { IsConnected: true }) return false;
@@ -498,7 +505,8 @@ internal static class SidecarSession
             AtTitle = atTitle,
             BusyTitle = busyTitle,
             IsEntry = Singleton<UserDataManager>.Instance.GetUserData(1)?.IsEntry ?? false,
-            IsFreedomMode = GameManager.IsFreedomMode
+            IsFreedomMode = GameManager.IsFreedomMode,
+            ActiveUserId = SidecarServiceProxy.GetLocalActiveUserId(_box, 1)
         };
         _link?.Send(IpcMsgType.Heartbeat, ObjectGraphCodec.Serialize(hb));
     }

@@ -104,6 +104,7 @@ internal static class SideSnapshot
         internal bool BusyTitle;
         internal bool IsEntry;
         internal bool IsFreedomMode;
+        internal ulong ActiveUserId;
         internal bool IsOnline;
         internal int CreditNow, CreditRemain, CoinToCredit;
         internal bool CreditFreePlay;

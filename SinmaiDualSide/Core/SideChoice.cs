@@ -118,7 +118,7 @@ internal static class SideChoice
         var eligible = select != null && select.IsEntry(0) && peer is { IsEntry: true }
             && !GameManager.IsCourseMode && !GameManager.IsEventMode && !GameManager.IsTutorial && !select.IsConnectionFolder();
         var here = eligible && Choosing(select, 0);
-        var offer = ResolveSplitOffer(here, peer, out var even);
+        var offer = ResolveSplitOffer(0, here, peer, out var even);
         Show(0, select, offer, suppressBottomUi: eligible && IsSelectPage(select, 0), allowClock: true);
 
         if (!here || _curtain != null || !Touched(0)) return;
@@ -135,6 +135,7 @@ internal static class SideChoice
         if (select == null || !select.IsEntry(0) || !Choosing(select, 0) || select.IsConnectionFolder()
             || GameManager.IsCourseMode || GameManager.IsEventMode || GameManager.IsTutorial) return;
         if (peer is not { IsEntry: true, ChoosingMusic: true } || peer.IsFreedomMode != GameManager.IsFreedomMode) return;
+        if (SidecarServiceProxy.IsDuplicatePeerUser(0, peer)) return;
         if (LocalTracks() != $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}") return;
         SoundManager.PlaySE(Cue.SE_SYS_FIX, 0);
         TriggerHostRejoin(boxA, select);
@@ -157,7 +158,7 @@ internal static class SideChoice
         var eligible = select != null && select.IsEntry(1) && peer is { IsEntry: true }
             && !GameManager.IsCourseMode && !GameManager.IsEventMode && !GameManager.IsTutorial && !select.IsConnectionFolder();
         var here = eligible && Choosing(select, 1);
-        var offer = ResolveSplitOffer(here, peer, out var even);
+        var offer = ResolveSplitOffer(1, here, peer, out var even);
         Show(1, select, offer, suppressBottomUi: eligible && IsSelectPage(select, 1), allowClock: true);
 
         if (!here || _curtain != null || !Touched(1)) return;
@@ -167,12 +168,14 @@ internal static class SideChoice
         SidecarSession.RequestRejoin();
     }
 
-    private static Offer ResolveSplitOffer(bool here, SideSnapshot.HeartbeatPayload peer, out bool even)
+    private static Offer ResolveSplitOffer(int localSeat, bool here, SideSnapshot.HeartbeatPayload peer, out bool even)
     {
         var peerChoosing = peer is { IsEntry: true, ChoosingMusic: true };
         var peerTracks = peer != null ? $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}" : string.Empty;
         var both = here && peerChoosing;
-        even = both && peer.IsFreedomMode == GameManager.IsFreedomMode && LocalTracks() == peerTracks;
+        even = both && peer.IsFreedomMode == GameManager.IsFreedomMode
+            && !SidecarServiceProxy.IsDuplicatePeerUser(localSeat, peer)
+            && LocalTracks() == peerTracks;
         return !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
     }
 

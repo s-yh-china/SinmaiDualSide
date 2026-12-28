@@ -8,7 +8,9 @@ using MAI2.Util;
 using Manager;
 using MelonLoader;
 using Monitor.Entry;
+using Net;
 using Process;
+using Process.Entry;
 using SinmaiDualSide.Core;
 using Type = System.Type;
 
@@ -22,6 +24,12 @@ internal static class SidecarServiceProxy
 {
     private static readonly FieldInfo AimeIdValueField = AccessTools.Field(typeof(AimeId), "<Value>k__BackingField");
     private static readonly FieldInfo EntryIsTimeUpField = AccessTools.Field(typeof(EntryProcess), "isTimeUp");
+    private static readonly FieldInfo EntryMonitorsField = AccessTools.Field(typeof(EntryProcess), "_monitors");
+    private static readonly PropertyInfo TryAimeModeProp = AccessTools.Property(typeof(TryAime), "Mode");
+    private static readonly FieldInfo TryAimeTimeSuspendField = AccessTools.Field(typeof(TryAime), "_onTimeSuspend");
+    private static readonly MethodInfo TryAimeDispErrorMethod = AccessTools.Method(typeof(TryAime), "DispAimeError", [typeof(int)]);
+    private static readonly object TryAimeModeGetResult = TryAimeModeProp != null ? Enum.Parse(TryAimeModeProp.PropertyType, "GetResult") : null;
+    private static readonly object TryAimeModeNextError = TryAimeModeProp != null ? Enum.Parse(TryAimeModeProp.PropertyType, "NextError") : null;
     private static readonly FieldInfo CreditAddCoinNowField = AccessTools.Field(typeof(Manager.Credit), "_addCoinNow");
     private static readonly FieldInfo CreditPrevCreditField = AccessTools.Field(typeof(Manager.Credit), "_prevCredit");
 
@@ -113,6 +121,65 @@ internal static class SidecarServiceProxy
         var gotoEntry = AccessTools.Method(typeof(AdvertiseProcess), nameof(AdvertiseProcess.IsGotoEntry), Type.EmptyTypes);
         if (gotoEntry != null)
             h.Patch(gotoEntry, prefix: new HarmonyMethod(typeof(SidecarServiceProxy), nameof(FilterAdvertiseGotoEntry)));
+
+        var tryAimeExec = AccessTools.Method(typeof(TryAime), nameof(TryAime.Execute), Type.EmptyTypes);
+        if (tryAimeExec != null)
+            h.Patch(tryAimeExec, prefix: new HarmonyMethod(typeof(SidecarServiceProxy), nameof(BlockDuplicatePeerAime)));
+    }
+
+    internal static ulong GetLocalActiveUserId(ProcessDataContainer box, int seat)
+    {
+        var ud = Singleton<UserDataManager>.Instance?.GetUserData(seat);
+        if (ud is { IsEntry: true, Detail: not null })
+        {
+            var uid = ud.Detail.UserID;
+            if (uid != 0 && !UserID.IsGuest(uid)) return uid;
+        }
+        if (box?.processManager == null || EntryMonitorsField == null) return 0UL;
+        foreach (var ctrl in GameHandles.ProcessList(box.processManager))
+        {
+            if (ctrl.State == ProcessManager.ProcessState.Released || ctrl.Process is not EntryProcess ep) continue;
+            if (EntryMonitorsField.GetValue(ep) is not List<EntryMonitor> mons || seat >= mons.Count) continue;
+            var mon = mons[seat];
+            if (mon is { IsDecide: true } && mon.UserId != 0 && !UserID.IsGuest(mon.UserId))
+                return mon.UserId;
+        }
+        return 0UL;
+    }
+
+    internal static bool IsDuplicatePeerUser(int localSeat, SideSnapshot.HeartbeatPayload peer)
+    {
+        if (peer == null || peer.ActiveUserId == 0 || UserID.IsGuest(peer.ActiveUserId)) return false;
+        var box = SidecarRole.IsSidecar ? SidecarBootstrap.Container : DualProcessHost.HostBox;
+        var localId = GetLocalActiveUserId(box, localSeat);
+        return localId != 0 && localId == peer.ActiveUserId;
+    }
+
+    // Blocks logging in the same non-guest Aime account on both Host and Sidecar simultaneously,
+    // reusing the native ErrorAimeOverlap (512) prompt even when a server disables multi-login lock.
+    private static bool BlockDuplicatePeerAime(TryAime __instance)
+    {
+        if (!IsSingleSideEntryActive() || __instance == null || __instance.IsFinish) return true;
+        if (TryAimeModeProp == null || TryAimeModeGetResult == null || TryAimeModeNextError == null) return true;
+        if (!Equals(TryAimeModeProp.GetValue(__instance, null), TryAimeModeGetResult)) return true;
+
+        var reader = SingletonStateMachine<AmManager, AmManager.EState>.Instance?.AimeReader;
+        if (reader == null || reader.GetResult() != AimeReaderManager.Result.Done) return true;
+
+        var peerId = SidecarRole.IsSidecar ? SidecarSession.PeerState?.ActiveUserId ?? 0UL : DualProcessHost.PeerState?.ActiveUserId ?? 0UL;
+        if (peerId == 0 || UserID.IsGuest(peerId)) return true;
+
+        var scanned = UserID.ToUserID(reader.GetAimeId().Value);
+        if (scanned == 0 || UserID.IsGuest(scanned) || scanned != peerId) return true;
+
+        (TryAimeTimeSuspendField?.GetValue(__instance) as Action<bool>)?.Invoke(false);
+        TryAimeDispErrorMethod?.Invoke(__instance, [512]);
+        TryAimeModeProp.SetValue(__instance, TryAimeModeNextError, null);
+
+        var msg = $"[DualSide] Blocked duplicate Aime login (userId={scanned} already active on peer side)";
+        if (SidecarRole.IsSidecar) SidecarRole.Warn(msg);
+        else MelonLogger.Warning(msg);
+        return false;
     }
 
     private static bool IsSingleSideEntryActive() =>
@@ -165,6 +232,8 @@ internal static class SidecarServiceProxy
                 break;
             }
         }
+        if (SidecarRole.IsSidecar) SidecarSession.SendHeartbeatNow();
+        else DualProcessHost.SendHeartbeatNow();
     }
 
     // ==================== Host Side ====================

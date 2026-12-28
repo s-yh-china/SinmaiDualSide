@@ -216,6 +216,13 @@ internal static class DualProcessHost
         return true;
     }
 
+    internal static void SendHeartbeatNow()
+    {
+        if (!IsSplit || _link == null) return;
+        _nextHeartbeatAt = Time.unscaledTime + 0.1f;
+        SendHostHeartbeat();
+    }
+
     internal static void Tick()
     {
         if (_link == null) return;
@@ -435,6 +442,7 @@ internal static class DualProcessHost
             BusyTitle = busyTitle,
             IsEntry = Singleton<UserDataManager>.Instance.GetUserData(0)?.IsEntry ?? false,
             IsFreedomMode = GameManager.IsFreedomMode,
+            ActiveUserId = SidecarServiceProxy.GetLocalActiveUserId(_boxA, 0),
             IsOnline = op is { IsAliveServer: true },
             CreditNow = am?.Credit?.NowCredit ?? 0,
             CreditRemain = am?.Credit?.Remain ?? 0,
