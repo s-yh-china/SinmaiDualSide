@@ -34,7 +34,7 @@ internal static class NativeAudioBridge
         internal uint SidecarSampleRate;
         internal uint SidecarBitsPerSample;
         internal uint SidecarEncoding;
-        internal uint Reserved;
+        internal uint SharedMinPeriodFrames;
         internal ulong HostFrameClock;
         internal ulong SidecarFrameClock;
         internal ulong HostCallbacks;
@@ -69,6 +69,26 @@ internal static class NativeAudioBridge
     private static bool _active;
 
     internal static bool IsActive => _active;
+
+    // Raises CRI Atom's internal server tick rate from 120 Hz (0-8.3ms cue wait) to 480 Hz (0-2.1ms cue wait).
+    internal static void InstallCriServerBoost(HarmonyLib.Harmony h)
+    {
+        var initAtom = AccessTools.Method(typeof(CriWareInitializer), nameof(CriWareInitializer.InitializeAtom), [typeof(CriAtomConfig)]);
+        if (initAtom != null)
+            h.Patch(initAtom, prefix: new HarmonyMethod(typeof(NativeAudioBridge), nameof(BeforeInitializeAtom)));
+    }
+
+    private static void BeforeInitializeAtom(CriAtomConfig __0)
+    {
+        if (__0 == null) return;
+        const float targetHz = 480f;
+        var prev = __0.serverFrequency;
+        if (prev < targetHz)
+        {
+            __0.serverFrequency = targetHz;
+            Log($"CRI server frequency: {prev:0} -> {targetHz:0} Hz");
+        }
+    }
 
     // Extracts and loads the embedded native DLL and arms the WasapiExclusive.Intialize postfix hook.
     // Returns true if the native bridge is ready (Host stays on native Exclusive; fallback Shared patch is not needed).
@@ -137,7 +157,7 @@ internal static class NativeAudioBridge
         var mode = st.IsExclusive != 0 ? "Exclusive" : "Shared";
         var hAvg = st.HostCallbacks > 0 ? st.HostFrameClock / st.HostCallbacks : 0;
         var sAvg = st.SidecarCallbacks > 0 ? st.SidecarFrameClock / st.SidecarCallbacks : 0;
-        Log($"NativeAudioBridge[{tag}]: hostReady={st.HostReady} mode={mode} flags=0x{st.HostStreamFlags:X} host={st.Channels}ch/{st.SampleRate}Hz/{st.BitsPerSample}b({Enc(st.Encoding)}) sc={st.SidecarChannels}ch/{st.SidecarSampleRate}Hz/{st.SidecarBitsPerSample}b({Enc(st.SidecarEncoding)}) buf={st.BufferFrames} period={st.PeriodFrames} hAvg={hAvg} sAvg={sAvg} hFrm={st.HostFrameClock} sFrm={st.SidecarFrameClock} hostCb={st.HostCallbacks} scCb={st.SidecarCallbacks} under={st.MixUnderruns} over={st.MixOverruns}");
+        Log($"NativeAudioBridge[{tag}]: hostReady={st.HostReady} mode={mode} flags=0x{st.HostStreamFlags:X} host={st.Channels}ch/{st.SampleRate}Hz/{st.BitsPerSample}b({Enc(st.Encoding)}) sc={st.SidecarChannels}ch/{st.SidecarSampleRate}Hz/{st.SidecarBitsPerSample}b({Enc(st.SidecarEncoding)}) buf={st.BufferFrames} period={st.PeriodFrames} shMin={st.SharedMinPeriodFrames} hAvg={hAvg} sAvg={sAvg} hFrm={st.HostFrameClock} sFrm={st.SidecarFrameClock} hostCb={st.HostCallbacks} scCb={st.SidecarCallbacks} under={st.MixUnderruns} over={st.MixOverruns}");
     }
 
     private static bool EnsureLoaded()

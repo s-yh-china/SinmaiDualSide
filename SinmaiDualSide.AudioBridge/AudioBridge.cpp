@@ -6,6 +6,9 @@
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
 #include <windows.h>
 #include <initguid.h>
 #include <mmdeviceapi.h>
@@ -62,6 +65,7 @@ struct alignas(64) SharedAudioHeader {
     uint32_t hostPeriodFrames;
     int64_t  hostPeriodHns;
     uint32_t hostStreamFlags;
+    uint32_t hostSharedMinPeriodFrames;
     uint32_t hostFormatBytes;
     uint8_t  hostFormatRaw[64]; // WAVEFORMATEXTENSIBLE (40B)
 
@@ -106,7 +110,7 @@ struct AudioBridgeStatus {
     uint32_t sidecarSampleRate;
     uint32_t sidecarBitsPerSample;
     uint32_t sidecarEncoding;
-    uint32_t reserved;
+    uint32_t sharedMinPeriodFrames;
     uint64_t hostFrameClock;
     uint64_t sidecarFrameClock;
     uint64_t hostCallbacks;
@@ -424,6 +428,11 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE ReleaseBuffer(UINT32 NumFramesWritten, DWORD dwFlags) override {
+        if (!_renderThreadBoosted.exchange(true, std::memory_order_relaxed)) {
+            DWORD taskIdx = 0;
+            AvSetMmThreadCharacteristicsA("Pro Audio", &taskIdx);
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        }
         if (_lastBuf && NumFramesWritten > 0 && NumFramesWritten <= _lastFrames) {
             MixFromRingBuffer(_lastBuf, NumFramesWritten, &dwFlags);
         }
@@ -447,6 +456,7 @@ public:
 private:
     std::atomic<LONG> _ref;
     IAudioRenderClient* _real;
+    std::atomic<bool> _renderThreadBoosted{false};
     BYTE* _lastBuf = nullptr;
     UINT32 _lastFrames = 0;
 };
@@ -485,8 +495,36 @@ public:
         const WAVEFORMATEX* pFormat,
         LPCGUID AudioSessionGuid) override
     {
+        if (ShareMode == AUDCLNT_SHAREMODE_SHARED) {
+            // Request RAW mode via IAudioClient2 to bypass OEM audio enhancement APOs (Dolby/Realtek/etc.).
+            IAudioClient2* ac2 = nullptr;
+            if (SUCCEEDED(_real->QueryInterface(__uuidof(IAudioClient2), reinterpret_cast<void**>(&ac2))) && ac2) {
+                AudioClientProperties props{};
+                props.cbSize = sizeof(props);
+                props.bIsOffload = FALSE;
+                props.eCategory = AudioCategory_GameEffects;
+                props.Options = AUDCLNT_STREAMOPTIONS_RAW;
+                ac2->SetClientProperties(&props);
+                ac2->Release();
+            }
+        }
+
         HRESULT hr = _real->Initialize(ShareMode, StreamFlags, hnsBufferDuration, hnsPeriodicity, pFormat, AudioSessionGuid);
         if (SUCCEEDED(hr) && g_shm && pFormat) {
+            UINT32 sharedMinFrames = 0;
+            IAudioClient3* ac3 = nullptr;
+            if (SUCCEEDED(_real->QueryInterface(__uuidof(IAudioClient3), reinterpret_cast<void**>(&ac3))) && ac3) {
+                WAVEFORMATEX* mixFmt = nullptr;
+                if (SUCCEEDED(_real->GetMixFormat(&mixFmt)) && mixFmt) {
+                    UINT32 defF = 0, fundF = 0, minF = 0, maxF = 0;
+                    if (SUCCEEDED(ac3->GetSharedModeEnginePeriod(mixFmt, &defF, &fundF, &minF, &maxF))) {
+                        sharedMinFrames = minF;
+                    }
+                    CoTaskMemFree(mixFmt);
+                }
+                ac3->Release();
+            }
+
             UINT32 bufFrames = 0;
             _real->GetBufferSize(&bufFrames);
             REFERENCE_TIME defP = 0, minP = 0;
@@ -509,6 +547,7 @@ public:
             g_shm->hostPeriodFrames = pFrames;
             g_shm->hostPeriodHns = effPeriod;
             g_shm->hostStreamFlags = StreamFlags;
+            g_shm->hostSharedMinPeriodFrames = sharedMinFrames;
             uint32_t fmtBytes = static_cast<uint32_t>(sizeof(WAVEFORMATEX) + pFormat->cbSize);
             if (fmtBytes > sizeof(g_shm->hostFormatRaw)) fmtBytes = sizeof(g_shm->hostFormatRaw);
             g_shm->hostFormatBytes = fmtBytes;
@@ -1538,6 +1577,7 @@ __declspec(dllexport) int __cdecl AudioBridge_GetStatus(AudioBridgeStatus* outSt
         outStatus->sidecarSampleRate = g_shm->sidecarSampleRate;
         outStatus->sidecarBitsPerSample = g_shm->sidecarBitsPerSample;
         outStatus->sidecarEncoding = g_shm->sidecarEncoding;
+        outStatus->sharedMinPeriodFrames = g_shm->hostSharedMinPeriodFrames;
         outStatus->hostFrameClock = g_shm->hostFrameClock.load(std::memory_order_relaxed);
         outStatus->sidecarFrameClock = g_shm->sidecarFrameClock.load(std::memory_order_relaxed);
         outStatus->hostCallbacks = g_shm->hostCallbacks.load(std::memory_order_relaxed);

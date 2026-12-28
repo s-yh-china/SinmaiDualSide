@@ -78,6 +78,7 @@ internal static class SidecarAmDaemonStub
 
     internal static void InstallSharedAudioPatch(HarmonyLib.Harmony h)
     {
+        NativeAudioBridge.InstallCriServerBoost(h);
         if (NativeAudioBridge.TryInstall(h)) return;
 
         var shareMode = AccessTools.Method(typeof(CriAtomUserExtension), nameof(CriAtomUserExtension.SetAudioClientShareMode),
