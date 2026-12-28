@@ -293,9 +293,9 @@ static void MixFromRingBuffer(uint8_t* dst, uint32_t numFrames, DWORD* flags) {
     uint64_t r = g_shm->readFrame.load(std::memory_order_relaxed);
     uint64_t avail = (w > r) ? (w - r) : 0;
 
-    // Maintain a small, fixed prime cushion (~8ms @ 48kHz for sub-period callbacks, or 2x burst)
+    // Maintain a tight, fixed prime cushion (~4ms @ 48kHz for sub-period callbacks, or 2x burst)
     // so scheduling jitter between Host and Sidecar never causes audible underrun clicks.
-    const uint64_t targetLead = std::min<uint64_t>(1024ULL, std::max<uint64_t>(384ULL, static_cast<uint64_t>(numFrames) * 2ULL));
+    const uint64_t targetLead = std::min<uint64_t>(1024ULL, std::max<uint64_t>(192ULL, static_cast<uint64_t>(numFrames) * 2ULL));
     if (g_shm->mixPrimed.load(std::memory_order_relaxed) == 0) {
         if (avail < targetLead) return;
         if (avail > targetLead * 2ULL) {
