@@ -9,6 +9,7 @@ using Main;
 using Manager;
 using Manager.Achieve;
 using Process;
+using SinmaiDualSide.Audio;
 using UnityEngine;
 using Util;
 using Type = System.Type;
@@ -53,7 +54,11 @@ internal static class SidecarBootstrap
         if (__exception != null) SidecarRole.Error($"GameMainObject.Awake exception: {__exception}");
     }
 
-    private static void OnQuit() => SidecarSession.Shutdown();
+    private static void OnQuit()
+    {
+        SidecarSession.Shutdown();
+        NativeAudioBridge.Shutdown();
+    }
 
     private static bool OnLateInitialize(GameMain __instance, MonoBehaviour gameMainObject, Transform left, Transform right)
     {

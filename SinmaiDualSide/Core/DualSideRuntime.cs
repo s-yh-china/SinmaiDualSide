@@ -107,5 +107,6 @@ internal static class DualSideRuntime
     private static void OnQuit()
     {
         DualProcessHost.Shutdown();
+        NativeAudioBridge.Shutdown();
     }
 }

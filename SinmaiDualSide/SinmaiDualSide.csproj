@@ -24,6 +24,9 @@
         <EmbeddedResource Include="Assets\*.png">
             <LogicalName>%(Filename)%(Extension)</LogicalName>
         </EmbeddedResource>
+        <EmbeddedResource Include="Assets\SinmaiDualSide.AudioBridge.dll">
+            <LogicalName>SinmaiDualSide.AudioBridge.dll</LogicalName>
+        </EmbeddedResource>
     </ItemGroup>
 
     <ItemGroup>
@@ -31,4 +34,8 @@
             <Private>false</Private>
         </Reference>
     </ItemGroup>
+
+    <Target Name="BuildAudioBridge" BeforeTargets="AssignTargetPaths" Inputs="..\SinmaiDualSide.AudioBridge\AudioBridge.cpp" Outputs="Assets\SinmaiDualSide.AudioBridge.dll">
+        <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\SinmaiDualSide.AudioBridge\build.ps1&quot;" />
+    </Target>
 </Project>

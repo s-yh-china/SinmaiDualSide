@@ -15,3 +15,5 @@ obj/
 SinmaiDualSide/Libs/Assembly-CSharp.dll
 SinmaiDualSide/Libs/Assembly-CSharp-firstpass.dll
 SinmaiDualSide/Libs/AMDaemon.NET.dll
+
+SinmaiDualSide/Assets/SinmaiDualSide.AudioBridge.dll

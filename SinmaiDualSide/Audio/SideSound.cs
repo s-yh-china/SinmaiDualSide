@@ -52,6 +52,7 @@ internal static class SideSound
     internal static void Split(bool split)
     {
         _isolated = SidecarRole.IsSidecar || split;
+        if (!SidecarRole.IsSidecar) NativeAudioBridge.SetMixEnabled(split);
         try
         {
             var ctrl = Singleton<SoundCtrl>.Instance;

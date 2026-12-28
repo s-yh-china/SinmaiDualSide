@@ -8,6 +8,7 @@ using IO;
 using MAI2System;
 using Manager;
 using MelonLoader;
+using SinmaiDualSide.Audio;
 using UnityEngine;
 using IoJvs = IO.Jvs;
 using SysPath = System.IO.Path;
@@ -77,13 +78,11 @@ internal static class SidecarAmDaemonStub
 
     internal static void InstallSharedAudioPatch(HarmonyLib.Harmony h)
     {
+        if (NativeAudioBridge.TryInstall(h)) return;
+
         var shareMode = AccessTools.Method(typeof(CriAtomUserExtension), nameof(CriAtomUserExtension.SetAudioClientShareMode),
             [typeof(CriAtomUserExtension.AudioClientShareMode)]);
         if (shareMode != null) h.Patch(shareMode, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(ForceSharedShareMode)));
-
-        var bufferTime = AccessTools.Method(typeof(CriAtomUserExtension), nameof(CriAtomUserExtension.SetAudioBufferTime),
-            [typeof(ulong)]);
-        if (bufferTime != null) h.Patch(bufferTime, prefix: new HarmonyMethod(typeof(SidecarAmDaemonStub), nameof(TuneSharedAudioBufferTime)));
     }
 
     internal static void Install(HarmonyLib.Harmony h)
@@ -282,8 +281,6 @@ internal static class SidecarAmDaemonStub
         AuthState.OptionMountRootPath = Directory.Exists(optDir) ? optDir : pkgRoot;
     }
 
-    private const ulong SharedAudioBufferTimeHns = 100000uL; // 10ms, aligns with Windows WASAPI Shared default 10ms engine period
-
     private static void ForceSharedShareMode(ref CriAtomUserExtension.AudioClientShareMode mode)
     {
         if (mode != CriAtomUserExtension.AudioClientShareMode.Shared)
@@ -292,16 +289,6 @@ internal static class SidecarAmDaemonStub
             if (SidecarRole.IsSidecar) SidecarRole.Log("AudioClientShareMode forced to Shared");
             else MelonLogger.Msg("[DualSide] AudioClientShareMode forced to Shared");
         }
-    }
-
-    private static void TuneSharedAudioBufferTime(ref ulong ref_time)
-    {
-        if (ref_time <= SharedAudioBufferTimeHns) return;
-        var prev = ref_time;
-        ref_time = SharedAudioBufferTimeHns;
-        var msg = $"AudioBufferTime lowered for Shared WASAPI: {prev / 10000}ms -> {ref_time / 10000}ms";
-        if (SidecarRole.IsSidecar) SidecarRole.Log(msg);
-        else MelonLogger.Msg($"[DualSide] {msg}");
     }
 
     private static SerialId MakeSerialId(string full)
