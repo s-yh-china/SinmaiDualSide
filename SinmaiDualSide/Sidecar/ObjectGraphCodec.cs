@@ -32,6 +32,7 @@ internal static class ObjectGraphCodec
     private const byte TagObject = 21;
 
     private static readonly Dictionary<Type, FieldInfo[]> FieldCache = new();
+    private static readonly Dictionary<Type, Dictionary<string, FieldInfo>> FieldMapCache = new();
     private static readonly Dictionary<string, Type> TypeCache = new(StringComparer.Ordinal);
 
     private sealed class ReferenceComparer : IEqualityComparer<object>
@@ -315,10 +316,11 @@ internal static class ObjectGraphCodec
 
     private static Dictionary<string, FieldInfo> BuildFieldMap(Type t)
     {
+        if (FieldMapCache.TryGetValue(t, out var cached)) return cached;
         var fields = GetSerializableFields(t);
         var map = new Dictionary<string, FieldInfo>(fields.Length, StringComparer.Ordinal);
         foreach (var f in fields)
             if (!map.ContainsKey(f.Name)) map[f.Name] = f;
-        return map;
+        return FieldMapCache[t] = map;
     }
 }

@@ -66,6 +66,7 @@ internal sealed class SidecarIpcLink : IDisposable
     internal void Send(IpcMsgType type, byte[] payload = null)
     {
         if (_cts.IsCancellationRequested) return;
+        if (type == IpcMsgType.Heartbeat && !_connected) return;
         try { _outbox.Add(new IpcPacket(type, payload ?? [])); }
         catch { /* shutting down */ }
     }

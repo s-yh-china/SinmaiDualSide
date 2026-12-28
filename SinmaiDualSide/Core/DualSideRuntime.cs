@@ -33,7 +33,7 @@ internal static class DualSideRuntime
         SideSound.Install(h);
         SideChoice.Install(h);
         FreedomForTwo.Install(h);
-        SidecarServiceProxy.InstallHost(h);
+        EntrySplitGuard.Install(h);
 
         h.Patch(Of(typeof(GameMainObject), "Start"), postfix: Hook(nameof(ShowBoth)));
         h.Patch(Of(typeof(WarningProcess), "EndWarning"), prefix: Hook(nameof(Seed)));

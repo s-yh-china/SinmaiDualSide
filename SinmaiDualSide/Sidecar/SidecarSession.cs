@@ -211,17 +211,9 @@ internal static class SidecarSession
                     break;
                 }
                 case IpcMsgType.WindowSync:
-                {
-                    if (pkt.Payload.Length >= 16)
-                    {
-                        UpdateHostRect(
-                            BitConverter.ToInt32(pkt.Payload, 0),
-                            BitConverter.ToInt32(pkt.Payload, 4),
-                            BitConverter.ToInt32(pkt.Payload, 8),
-                            BitConverter.ToInt32(pkt.Payload, 12));
-                    }
+                    if (SideSnapshot.TryUnpackRect(pkt.Payload, out var wx, out var wy, out var ww, out var wh))
+                        UpdateHostRect(wx, wy, ww, wh);
                     break;
-                }
                 case IpcMsgType.PartBegin:
                     BeginSession(pkt.Payload);
                     break;
@@ -242,7 +234,7 @@ internal static class SidecarSession
                     break;
 
                 case IpcMsgType.Heartbeat:
-                    PeerState = ObjectGraphCodec.Deserialize(pkt.Payload) as SideSnapshot.HeartbeatPayload;
+                    PeerState = SideSnapshot.HeartbeatPayload.FromBytes(pkt.Payload);
                     PublicPeerState = PeerState != null ? new DualSidePeerState(PeerState) : null;
                     if (PeerState != null)
                     {
@@ -255,7 +247,7 @@ internal static class SidecarSession
                     break;
 
                 case IpcMsgType.RemoteInput:
-                    ApplyRemoteInput(ObjectGraphCodec.Deserialize(pkt.Payload) as SideSnapshot.RemoteInputPayload);
+                    ApplyRemoteInput(SideSnapshot.RemoteInputPayload.FromBytes(pkt.Payload));
                     break;
 
                 case IpcMsgType.ModMessage:
@@ -315,14 +307,8 @@ internal static class SidecarSession
         Application.targetFrameRate = -1;
         ClearActiveProcesses();
 
-        if (rectBytes is { Length: >= 16 })
-        {
-            UpdateHostRect(
-                BitConverter.ToInt32(rectBytes, 0),
-                BitConverter.ToInt32(rectBytes, 4),
-                BitConverter.ToInt32(rectBytes, 8),
-                BitConverter.ToInt32(rectBytes, 12));
-        }
+        if (SideSnapshot.TryUnpackRect(rectBytes, out var rx, out var ry, out var rw, out var rh))
+            UpdateHostRect(rx, ry, rw, rh);
 
         GameHandles.EmptySeat(0);
         GameHandles.EmptySeat(1);
@@ -506,9 +492,9 @@ internal static class SidecarSession
             BusyTitle = busyTitle,
             IsEntry = Singleton<UserDataManager>.Instance.GetUserData(1)?.IsEntry ?? false,
             IsFreedomMode = GameManager.IsFreedomMode,
-            ActiveUserId = SidecarServiceProxy.GetLocalActiveUserId(_box, 1)
+            ActiveUserId = EntrySplitGuard.GetLocalActiveUserId(_box, 1)
         };
-        _link?.Send(IpcMsgType.Heartbeat, ObjectGraphCodec.Serialize(hb));
+        _link?.Send(IpcMsgType.Heartbeat, hb.ToBytes());
     }
 
     private static void ApplyRemoteInput(SideSnapshot.RemoteInputPayload inp)

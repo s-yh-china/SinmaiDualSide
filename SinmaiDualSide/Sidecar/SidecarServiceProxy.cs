@@ -7,29 +7,20 @@ using HarmonyLib;
 using MAI2.Util;
 using Manager;
 using MelonLoader;
-using Monitor.Entry;
-using Net;
 using Process;
-using Process.Entry;
 using SinmaiDualSide.Core;
+using UnityEngine;
 using Type = System.Type;
 
 namespace SinmaiDualSide.Sidecar;
 
 // Proxies AMDaemon Aime card reading and Credit payment from Host to Sidecar so 2P can run full standalone
-// Advertise -> Entry -> Login inside Sidecar without touching native AMDaemon, and locks EntryProcess to the owned side while split.
+// Advertise -> Entry -> Login inside Sidecar without touching native AMDaemon.
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 [SuppressMessage("ReSharper", "RedundantAssignment")]
 internal static class SidecarServiceProxy
 {
     private static readonly FieldInfo AimeIdValueField = AccessTools.Field(typeof(AimeId), "<Value>k__BackingField");
-    private static readonly FieldInfo EntryIsTimeUpField = AccessTools.Field(typeof(EntryProcess), "isTimeUp");
-    private static readonly FieldInfo EntryMonitorsField = AccessTools.Field(typeof(EntryProcess), "_monitors");
-    private static readonly PropertyInfo TryAimeModeProp = AccessTools.Property(typeof(TryAime), "Mode");
-    private static readonly FieldInfo TryAimeTimeSuspendField = AccessTools.Field(typeof(TryAime), "_onTimeSuspend");
-    private static readonly MethodInfo TryAimeDispErrorMethod = AccessTools.Method(typeof(TryAime), "DispAimeError", [typeof(int)]);
-    private static readonly object TryAimeModeGetResult = TryAimeModeProp != null ? Enum.Parse(TryAimeModeProp.PropertyType, "GetResult") : null;
-    private static readonly object TryAimeModeNextError = TryAimeModeProp != null ? Enum.Parse(TryAimeModeProp.PropertyType, "NextError") : null;
     private static readonly FieldInfo CreditAddCoinNowField = AccessTools.Field(typeof(Manager.Credit), "_addCoinNow");
     private static readonly FieldInfo CreditPrevCreditField = AccessTools.Field(typeof(Manager.Credit), "_prevCredit");
 
@@ -37,6 +28,7 @@ internal static class SidecarServiceProxy
     private static bool _hostWantSidecarAime;
     private static bool _hostWantDispQr;
     private static bool _hostOwnsProxyAime;
+    private static float _nextAimePollAt;
     private static int _lastSentResult = -1;
     private static int _lastSentError = -1;
     private static uint _lastSentAimeId;
@@ -67,15 +59,8 @@ internal static class SidecarServiceProxy
     private static bool _pendingCreditResult;
     private static readonly ManualResetEventSlim CreditWaitEvent = new(false);
 
-    internal static void InstallHost(HarmonyLib.Harmony h)
-    {
-        InstallEntrySingleSideGuard(h);
-    }
-
     internal static void InstallSidecar(HarmonyLib.Harmony h)
     {
-        InstallEntrySingleSideGuard(h);
-
         // Proxy AimeReaderManager queries & commands to Host.
         PatchGetter(h, typeof(AimeReaderManager), nameof(AimeReaderManager.EnableFlag), nameof(ScAimeEnableFlag));
         PatchPre(h, typeof(AimeReaderManager), nameof(AimeReaderManager.EnableRead), [typeof(bool), typeof(bool)], nameof(ScAimeEnableRead));
@@ -106,134 +91,6 @@ internal static class SidecarServiceProxy
         PatchPre(h, typeof(CameraManager), "GetTexture", [typeof(CameraManager.CameraTypeEnum)], nameof(RetNull));
         PatchPre(h, typeof(CameraManager), nameof(CameraManager.GetColor32), [typeof(CameraManager.CameraTypeEnum)], nameof(RetNull));
         PatchPre(h, typeof(WebCamManager), nameof(WebCamManager.GetColor32), Type.EmptyTypes, nameof(RetNull));
-    }
-
-    private static void InstallEntrySingleSideGuard(HarmonyLib.Harmony h)
-    {
-        var decide = AccessTools.Method(typeof(EntryMonitor), nameof(EntryMonitor.DecideEntry), Type.EmptyTypes);
-        if (decide != null)
-            h.Patch(decide, postfix: new HarmonyMethod(typeof(SidecarServiceProxy), nameof(OnEntryDecide)));
-
-        var respProp = AccessTools.PropertyGetter(typeof(EntryMonitor), nameof(EntryMonitor.InputResponse));
-        if (respProp != null)
-            h.Patch(respProp, prefix: new HarmonyMethod(typeof(SidecarServiceProxy), nameof(FilterEntryMonitorResponse)));
-
-        var gotoEntry = AccessTools.Method(typeof(AdvertiseProcess), nameof(AdvertiseProcess.IsGotoEntry), Type.EmptyTypes);
-        if (gotoEntry != null)
-            h.Patch(gotoEntry, prefix: new HarmonyMethod(typeof(SidecarServiceProxy), nameof(FilterAdvertiseGotoEntry)));
-
-        var tryAimeExec = AccessTools.Method(typeof(TryAime), nameof(TryAime.Execute), Type.EmptyTypes);
-        if (tryAimeExec != null)
-            h.Patch(tryAimeExec, prefix: new HarmonyMethod(typeof(SidecarServiceProxy), nameof(BlockDuplicatePeerAime)));
-    }
-
-    internal static ulong GetLocalActiveUserId(ProcessDataContainer box, int seat)
-    {
-        var ud = Singleton<UserDataManager>.Instance?.GetUserData(seat);
-        if (ud is { IsEntry: true, Detail: not null })
-        {
-            var uid = ud.Detail.UserID;
-            if (uid != 0 && !UserID.IsGuest(uid)) return uid;
-        }
-        if (box?.processManager == null || EntryMonitorsField == null) return 0UL;
-        foreach (var ctrl in GameHandles.ProcessList(box.processManager))
-        {
-            if (ctrl.State == ProcessManager.ProcessState.Released || ctrl.Process is not EntryProcess ep) continue;
-            if (EntryMonitorsField.GetValue(ep) is not List<EntryMonitor> mons || seat >= mons.Count) continue;
-            var mon = mons[seat];
-            if (mon is { IsDecide: true } && mon.UserId != 0 && !UserID.IsGuest(mon.UserId))
-                return mon.UserId;
-        }
-        return 0UL;
-    }
-
-    internal static bool IsDuplicatePeerUser(int localSeat, SideSnapshot.HeartbeatPayload peer)
-    {
-        if (peer == null || peer.ActiveUserId == 0 || UserID.IsGuest(peer.ActiveUserId)) return false;
-        var box = SidecarRole.IsSidecar ? SidecarBootstrap.Container : DualProcessHost.HostBox;
-        var localId = GetLocalActiveUserId(box, localSeat);
-        return localId != 0 && localId == peer.ActiveUserId;
-    }
-
-    // Blocks logging in the same non-guest Aime account on both Host and Sidecar simultaneously,
-    // reusing the native ErrorAimeOverlap (512) prompt even when a server disables multi-login lock.
-    private static bool BlockDuplicatePeerAime(TryAime __instance)
-    {
-        if (!IsSingleSideEntryActive() || __instance == null || __instance.IsFinish) return true;
-        if (TryAimeModeProp == null || TryAimeModeGetResult == null || TryAimeModeNextError == null) return true;
-        if (!Equals(TryAimeModeProp.GetValue(__instance, null), TryAimeModeGetResult)) return true;
-
-        var reader = SingletonStateMachine<AmManager, AmManager.EState>.Instance?.AimeReader;
-        if (reader == null || reader.GetResult() != AimeReaderManager.Result.Done) return true;
-
-        var peerId = SidecarRole.IsSidecar ? SidecarSession.PeerState?.ActiveUserId ?? 0UL : DualProcessHost.PeerState?.ActiveUserId ?? 0UL;
-        if (peerId == 0 || UserID.IsGuest(peerId)) return true;
-
-        var scanned = UserID.ToUserID(reader.GetAimeId().Value);
-        if (scanned == 0 || UserID.IsGuest(scanned) || scanned != peerId) return true;
-
-        (TryAimeTimeSuspendField?.GetValue(__instance) as Action<bool>)?.Invoke(false);
-        TryAimeDispErrorMethod?.Invoke(__instance, [512]);
-        TryAimeModeProp.SetValue(__instance, TryAimeModeNextError, null);
-
-        var msg = $"[DualSide] Blocked duplicate Aime login (userId={scanned} already active on peer side)";
-        if (SidecarRole.IsSidecar) SidecarRole.Warn(msg);
-        else MelonLogger.Warning(msg);
-        return false;
-    }
-
-    private static bool IsSingleSideEntryActive() =>
-        SidecarRole.IsSidecar ? SidecarSession.IsSessionActive : DualProcessHost.IsSplit;
-
-    // Prevent the other side's buttons from triggering Advertise -> Entry while split.
-    private static bool FilterAdvertiseGotoEntry(ref bool __result)
-    {
-        if (!IsSingleSideEntryActive()) return true;
-        var seat = SidecarRole.IsSidecar ? 1 : 0;
-        var op = Singleton<OperationManager>.Instance;
-        if (op == null || op.IsLoginDisable())
-        {
-            __result = false;
-            return false;
-        }
-        var selectBtn = op.IsCoinAcceptable() && (InputManager.GetButtonDown(seat, InputManager.ButtonSetting.Select)
-            || InputManager.GetButtonLongPush(seat, InputManager.ButtonSetting.Select, 500L));
-        var am = SingletonStateMachine<AmManager, AmManager.EState>.Instance;
-        var credit = am?.Credit;
-        var reader = am?.AimeReader;
-        var trigger = credit != null && credit.IsGameCostEnough() && InputManager.IsButtonDown(seat)
-            || credit != null && credit.IsAddCoinNow()
-            || reader != null && reader.AnyRead()
-            || selectBtn;
-        __result = trigger;
-        return false;
-    }
-
-    private static bool FilterEntryMonitorResponse(EntryMonitor __instance, ref EntryMonitor.Response __result)
-    {
-        if (!IsSingleSideEntryActive() || __instance == null) return true;
-        if (DualSideApi.OwnsSeat(__instance.MonitorIndex)) return true;
-        __result = EntryMonitor.Response.None;
-        return false;
-    }
-
-    private static void OnEntryDecide(EntryMonitor __instance)
-    {
-        if (!IsSingleSideEntryActive() || __instance == null) return;
-        if (!DualSideApi.OwnsSeat(__instance.MonitorIndex)) return;
-
-        var box = SidecarRole.IsSidecar ? SidecarBootstrap.Container : DualProcessHost.HostBox;
-        if (box?.processManager == null || EntryIsTimeUpField == null) return;
-        foreach (var ctrl in GameHandles.ProcessList(box.processManager))
-        {
-            if (ctrl.State != ProcessManager.ProcessState.Released && ctrl.Process is EntryProcess ep)
-            {
-                EntryIsTimeUpField.SetValue(ep, true);
-                break;
-            }
-        }
-        if (SidecarRole.IsSidecar) SidecarSession.SendHeartbeatNow();
-        else DualProcessHost.SendHeartbeatNow();
     }
 
     // ==================== Host Side ====================
@@ -322,7 +179,14 @@ internal static class SidecarServiceProxy
         }
 
         if (_hostOwnsProxyAime)
-            HostPushAimeStateIfChanged(link, force: false);
+        {
+            var now = Time.unscaledTime;
+            if (now >= _nextAimePollAt)
+            {
+                _nextAimePollAt = now + 0.03f;
+                HostPushAimeStateIfChanged(link, force: false);
+            }
+        }
     }
 
     internal static void HostHandleCreditPay(byte[] payload, SidecarIpcLink link)
@@ -395,15 +259,20 @@ internal static class SidecarServiceProxy
 
         var res = (int)reader.GetResult();
         var err = (int)reader.GetErrorCategory();
-        uint aimeId = 0;
-        string accessCode = string.Empty, offlineId = string.Empty, authKey = string.Empty;
-        try { aimeId = reader.GetAimeId().Value; } catch { /* ignore */ }
-        try { accessCode = reader.GetAccessCode() ?? string.Empty; } catch { /* ignore */ }
-        try { offlineId = reader.GetOfflineIdString() ?? string.Empty; } catch { /* ignore */ }
-        try { authKey = reader.GetSegaIdAuthKey() ?? string.Empty; } catch { /* ignore */ }
         var adv = reader.AdvCheck();
         var any = reader.AnyRead();
         var poll = reader.IsPollingState();
+
+        // Skip native AimeId/string P/Invoke getters on idle polling frames when no card has been read.
+        uint aimeId = 0;
+        string accessCode = string.Empty, offlineId = string.Empty, authKey = string.Empty;
+        if (res != (int)AimeReaderManager.Result.None || any || adv)
+        {
+            try { aimeId = reader.GetAimeId().Value; } catch { /* ignore */ }
+            try { accessCode = reader.GetAccessCode() ?? string.Empty; } catch { /* ignore */ }
+            try { offlineId = reader.GetOfflineIdString() ?? string.Empty; } catch { /* ignore */ }
+            try { authKey = reader.GetSegaIdAuthKey() ?? string.Empty; } catch { /* ignore */ }
+        }
 
         if (!force && res == _lastSentResult && err == _lastSentError && aimeId == _lastSentAimeId
             && adv == _lastSentAdvCheck && any == _lastSentAnyRead && poll == _lastSentPolling

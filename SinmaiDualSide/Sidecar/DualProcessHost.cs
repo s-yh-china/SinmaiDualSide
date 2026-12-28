@@ -84,11 +84,18 @@ internal static class DualProcessHost
         }
     }
 
-    internal static void Part(FadeProcess fade, Transform curtain)
+    internal static void Part(FadeProcess fade, Transform curtain) =>
+        BeginPartInternal(fade, curtain, toAdvertise: false);
+
+    // Moves 2P's solo session into Sidecar while Host transitions to Advertise for 1P independent entry.
+    internal static void PartToHostAdvertise(FadeProcess fade, Transform curtain) =>
+        BeginPartInternal(fade, curtain, toAdvertise: true);
+
+    private static void BeginPartInternal(FadeProcess fade, Transform curtain, bool toAdvertise)
     {
-        if (_link == null || !IsSidecarReady)
+        if (_link == null || !IsSidecarReady || IsSplit)
         {
-            MelonLogger.Warning("[DualSide] Sidecar not ready yet; cannot split");
+            MelonLogger.Warning("[DualSide] Sidecar not ready yet or already split");
             return;
         }
 
@@ -110,11 +117,20 @@ internal static class DualProcessHost
         SideInput.SetMaskSeat1(true);
 
         GameHandles.EmptySeat(1);
-        Tell(_boxA, ProcessType.CommonProcess, 20000);
-        Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);
+        if (toAdvertise)
+        {
+            Tell(_boxA, ProcessType.PleaseWaitProcess, 20000);
+        }
+        else
+        {
+            Tell(_boxA, ProcessType.CommonProcess, 20000);
+            Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);
+        }
 
         _link.Send(IpcMsgType.PartBegin, seatBytes);
-        MelonLogger.Msg($"[DualSide] Parted -> sent SeatPayload ({seatBytes.Length} B in {sw.ElapsedMilliseconds}ms)");
+        MelonLogger.Msg(toAdvertise
+            ? $"[DualSide] Parted 2P solo to Sidecar (Host -> Advertise, {seatBytes.Length} B in {sw.ElapsedMilliseconds}ms)"
+            : $"[DualSide] Parted -> sent SeatPayload ({seatBytes.Length} B in {sw.ElapsedMilliseconds}ms)");
         DualSideApi.RaiseSplitEntered();
     }
 
@@ -140,47 +156,8 @@ internal static class DualProcessHost
         catch { /* ignore */ }
         SideInput.SetMaskSeat1(true);
 
-        var rectBuf = new byte[16];
-        Buffer.BlockCopy(BitConverter.GetBytes(_lastRect.Left), 0, rectBuf, 0, 4);
-        Buffer.BlockCopy(BitConverter.GetBytes(_lastRect.Top), 0, rectBuf, 4, 4);
-        Buffer.BlockCopy(BitConverter.GetBytes(_lastRect.Width), 0, rectBuf, 8, 4);
-        Buffer.BlockCopy(BitConverter.GetBytes(_lastRect.Height), 0, rectBuf, 12, 4);
-        _link.Send(IpcMsgType.StandaloneOpen, rectBuf);
+        _link.Send(IpcMsgType.StandaloneOpen, SideSnapshot.PackRect(_lastRect));
         MelonLogger.Msg("[DualSide] Opened Sidecar into standalone 2P Advertise");
-        DualSideApi.RaiseSplitEntered();
-    }
-
-    // Moves 2P's solo session into Sidecar while Host transitions to Advertise for 1P independent entry.
-    internal static void PartToHostAdvertise(FadeProcess fade, Transform curtain)
-    {
-        if (_link == null || !IsSidecarReady || IsSplit)
-        {
-            MelonLogger.Warning("[DualSide] Sidecar not ready yet; cannot split 2P solo");
-            return;
-        }
-
-        var sw = Stopwatch.StartNew();
-        SidecarWindow.TryGetRightMonitorScreenRect(out _lastRect);
-        var seatBytes = SideSnapshot.CaptureSeat(1, _lastRect.Left, _lastRect.Top, _lastRect.Width, _lastRect.Height);
-
-        _hiddenA = MakeHidden(_right);
-        for (var i = _right.childCount - 1; i >= 0; i--)
-            if (_right.GetChild(i) != curtain) _right.GetChild(i).SetParent(_hiddenA, false);
-        _boxA.RightMonitor = _hiddenA;
-        IsPartPending = true;
-        IsSplit = true;
-        SplitGuards.BeginPartFade(fade);
-
-        SideSound.Split(true);
-        try { if (WebCamManager.IsPlaying()) WebCamManager.Stop(); }
-        catch { /* ignore */ }
-        SideInput.SetMaskSeat1(true);
-
-        GameHandles.EmptySeat(1);
-        Tell(_boxA, ProcessType.PleaseWaitProcess, 20000);
-
-        _link.Send(IpcMsgType.PartBegin, seatBytes);
-        MelonLogger.Msg($"[DualSide] Parted 2P solo to Sidecar (Host -> Advertise, {seatBytes.Length} B in {sw.ElapsedMilliseconds}ms)");
         DualSideApi.RaiseSplitEntered();
     }
 
@@ -206,7 +183,7 @@ internal static class DualProcessHost
     {
         if (_link == null || !IsSplit) return;
         var payload = new SideSnapshot.RemoteInputPayload { Kind = kind, Code = code, Frames = frames };
-        _link.Send(IpcMsgType.RemoteInput, ObjectGraphCodec.Serialize(payload));
+        _link.Send(IpcMsgType.RemoteInput, payload.ToBytes());
     }
 
     internal static bool SendModMessage(byte[] frame)
@@ -263,12 +240,7 @@ internal static class DualProcessHost
                 && (rc.Left != _lastRect.Left || rc.Top != _lastRect.Top || rc.Width != _lastRect.Width || rc.Height != _lastRect.Height))
             {
                 _lastRect = rc;
-                var buf = new byte[16];
-                Buffer.BlockCopy(BitConverter.GetBytes(rc.Left), 0, buf, 0, 4);
-                Buffer.BlockCopy(BitConverter.GetBytes(rc.Top), 0, buf, 4, 4);
-                Buffer.BlockCopy(BitConverter.GetBytes(rc.Width), 0, buf, 8, 4);
-                Buffer.BlockCopy(BitConverter.GetBytes(rc.Height), 0, buf, 12, 4);
-                _link.Send(IpcMsgType.WindowSync, buf);
+                _link.Send(IpcMsgType.WindowSync, SideSnapshot.PackRect(rc));
             }
         }
 
@@ -324,7 +296,7 @@ internal static class DualProcessHost
                     break;
 
                 case IpcMsgType.Heartbeat:
-                    PeerState = ObjectGraphCodec.Deserialize(pkt.Payload) as SideSnapshot.HeartbeatPayload;
+                    PeerState = SideSnapshot.HeartbeatPayload.FromBytes(pkt.Payload);
                     PublicPeerState = PeerState != null ? new DualSidePeerState(PeerState) : null;
                     break;
 
@@ -442,14 +414,14 @@ internal static class DualProcessHost
             BusyTitle = busyTitle,
             IsEntry = Singleton<UserDataManager>.Instance.GetUserData(0)?.IsEntry ?? false,
             IsFreedomMode = GameManager.IsFreedomMode,
-            ActiveUserId = SidecarServiceProxy.GetLocalActiveUserId(_boxA, 0),
+            ActiveUserId = EntrySplitGuard.GetLocalActiveUserId(_boxA, 0),
             IsOnline = op is { IsAliveServer: true },
             CreditNow = am?.Credit?.NowCredit ?? 0,
             CreditRemain = am?.Credit?.Remain ?? 0,
             CoinToCredit = am?.Credit?.CoinToCredit ?? 1,
             CreditFreePlay = am?.Credit?.IsFreePlay() ?? false
         };
-        _link?.Send(IpcMsgType.Heartbeat, ObjectGraphCodec.Serialize(hb));
+        _link?.Send(IpcMsgType.Heartbeat, hb.ToBytes());
     }
 
     private static string EnsureSidecarBaseDir(string pkgRoot)

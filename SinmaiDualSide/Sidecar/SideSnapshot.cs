@@ -108,6 +108,63 @@ internal static class SideSnapshot
         internal bool IsOnline;
         internal int CreditNow, CreditRemain, CoinToCredit;
         internal bool CreditFreePlay;
+
+        internal byte[] ToBytes()
+        {
+            using var ms = new MemoryStream(56);
+            using (var w = new BinaryWriter(ms))
+            {
+                w.Write(Phase);
+                w.Write(TrackNumber);
+                w.Write(ScoreListCount);
+                w.Write(MaxTrackCount);
+                w.Write(FreedomMs);
+                w.Write(ActiveUserId);
+                w.Write(CreditNow);
+                w.Write(CreditRemain);
+                w.Write(CoinToCredit);
+                byte flags = 0;
+                if (InSong) flags |= 1 << 0;
+                if (ChoosingMusic) flags |= 1 << 1;
+                if (AtTitle) flags |= 1 << 2;
+                if (BusyTitle) flags |= 1 << 3;
+                if (IsEntry) flags |= 1 << 4;
+                if (IsFreedomMode) flags |= 1 << 5;
+                if (IsOnline) flags |= 1 << 6;
+                if (CreditFreePlay) flags |= 1 << 7;
+                w.Write(flags);
+            }
+            return ms.ToArray();
+        }
+
+        internal static HeartbeatPayload FromBytes(byte[] data)
+        {
+            if (data == null || data.Length < 45) return null;
+            using var ms = new MemoryStream(data, false);
+            using var r = new BinaryReader(ms);
+            var hb = new HeartbeatPayload
+            {
+                Phase = r.ReadInt32(),
+                TrackNumber = r.ReadUInt32(),
+                ScoreListCount = r.ReadInt32(),
+                MaxTrackCount = r.ReadUInt32(),
+                FreedomMs = r.ReadInt64(),
+                ActiveUserId = r.ReadUInt64(),
+                CreditNow = r.ReadInt32(),
+                CreditRemain = r.ReadInt32(),
+                CoinToCredit = r.ReadInt32()
+            };
+            var flags = r.ReadByte();
+            hb.InSong = (flags & 1 << 0) != 0;
+            hb.ChoosingMusic = (flags & 1 << 1) != 0;
+            hb.AtTitle = (flags & 1 << 2) != 0;
+            hb.BusyTitle = (flags & 1 << 3) != 0;
+            hb.IsEntry = (flags & 1 << 4) != 0;
+            hb.IsFreedomMode = (flags & 1 << 5) != 0;
+            hb.IsOnline = (flags & 1 << 6) != 0;
+            hb.CreditFreePlay = (flags & 1 << 7) != 0;
+            return hb;
+        }
     }
 
     internal sealed class RemoteInputPayload
@@ -115,6 +172,49 @@ internal static class SideSnapshot
         internal int Kind; // 1=Button, 2=Touch, 3=TrackSkip
         internal int Code;
         internal int Frames;
+
+        internal byte[] ToBytes()
+        {
+            var buf = new byte[12];
+            Buffer.BlockCopy(BitConverter.GetBytes(Kind), 0, buf, 0, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(Code), 0, buf, 4, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(Frames), 0, buf, 8, 4);
+            return buf;
+        }
+
+        internal static RemoteInputPayload FromBytes(byte[] data) =>
+            data is { Length: >= 12 }
+                ? new RemoteInputPayload
+                {
+                    Kind = BitConverter.ToInt32(data, 0),
+                    Code = BitConverter.ToInt32(data, 4),
+                    Frames = BitConverter.ToInt32(data, 8)
+                }
+                : null;
+    }
+
+    internal static byte[] PackRect(SidecarWindow.Rect rc)
+    {
+        var buf = new byte[16];
+        Buffer.BlockCopy(BitConverter.GetBytes(rc.Left), 0, buf, 0, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(rc.Top), 0, buf, 4, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(rc.Width), 0, buf, 8, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(rc.Height), 0, buf, 12, 4);
+        return buf;
+    }
+
+    internal static bool TryUnpackRect(byte[] data, out int x, out int y, out int w, out int h)
+    {
+        if (data is not { Length: >= 16 })
+        {
+            x = y = w = h = 0;
+            return false;
+        }
+        x = BitConverter.ToInt32(data, 0);
+        y = BitConverter.ToInt32(data, 4);
+        w = BitConverter.ToInt32(data, 8);
+        h = BitConverter.ToInt32(data, 12);
+        return true;
     }
 
     internal static byte[] CaptureBootSync(int hostX, int hostY, int hostW, int hostH)

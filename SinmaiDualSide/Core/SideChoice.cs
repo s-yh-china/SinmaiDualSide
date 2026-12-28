@@ -135,8 +135,7 @@ internal static class SideChoice
         if (select == null || !select.IsEntry(0) || !Choosing(select, 0) || select.IsConnectionFolder()
             || GameManager.IsCourseMode || GameManager.IsEventMode || GameManager.IsTutorial) return;
         if (peer is not { IsEntry: true, ChoosingMusic: true } || peer.IsFreedomMode != GameManager.IsFreedomMode) return;
-        if (SidecarServiceProxy.IsDuplicatePeerUser(0, peer)) return;
-        if (LocalTracks() != $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}") return;
+        if (EntrySplitGuard.IsDuplicatePeerUser(0, peer) || !TracksMatch(peer)) return;
         SoundManager.PlaySE(Cue.SE_SYS_FIX, 0);
         TriggerHostRejoin(boxA, select);
     }
@@ -171,13 +170,18 @@ internal static class SideChoice
     private static Offer ResolveSplitOffer(int localSeat, bool here, SideSnapshot.HeartbeatPayload peer, out bool even)
     {
         var peerChoosing = peer is { IsEntry: true, ChoosingMusic: true };
-        var peerTracks = peer != null ? $"{peer.TrackNumber}/{peer.ScoreListCount}/{peer.MaxTrackCount}" : string.Empty;
         var both = here && peerChoosing;
         even = both && peer.IsFreedomMode == GameManager.IsFreedomMode
-            && !SidecarServiceProxy.IsDuplicatePeerUser(localSeat, peer)
-            && LocalTracks() == peerTracks;
+            && !EntrySplitGuard.IsDuplicatePeerUser(localSeat, peer)
+            && TracksMatch(peer);
         return !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
     }
+
+    private static bool TracksMatch(SideSnapshot.HeartbeatPayload peer) =>
+        peer != null
+        && GameManager.MusicTrackNumber == peer.TrackNumber
+        && Singleton<GamePlayManager>.Instance.GetScoreListCount() == peer.ScoreListCount
+        && GameManager.GetMaxTrackCount() == peer.MaxTrackCount;
 
     private static void Together(ProcessDataContainer box)
     {
@@ -290,9 +294,6 @@ internal static class SideChoice
         IdlePlates[0]?.Hide();
         IdlePlates[1]?.Hide();
     }
-
-    private static string LocalTracks() =>
-        GameManager.MusicTrackNumber + "/" + Singleton<GamePlayManager>.Instance.GetScoreListCount() + "/" + GameManager.GetMaxTrackCount();
 
     private static bool Touched(int player)
     {

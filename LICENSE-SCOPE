@@ -15,8 +15,9 @@ embedded upstream assets, and documentation authored in this repository
     - `SinmaiDualSide/DualSideApi.cs`
   - Dual-process Host / Sidecar runtime (`SinmaiDualSide/Sidecar/*`):
     - `SidecarRole.cs`, `SidecarRuntime.cs`, `DualProcessHost.cs`, `SidecarBootstrap.cs`,
-      `SidecarAmDaemonStub.cs`, `SidecarSession.cs`, `SidecarWindow.cs`, `SidecarIpc.cs`,
-      `SideSnapshot.cs`, `ObjectGraphCodec.cs`, `SidecarInputBridge.cs`
+      `SidecarAmDaemonStub.cs`, `SidecarServiceProxy.cs`, `EntrySplitGuard.cs`,
+      `SidecarSession.cs`, `SidecarWindow.cs`, `SidecarIpc.cs`, `SideSnapshot.cs`,
+      `ObjectGraphCodec.cs`, `SidecarInputBridge.cs`
   - Core isolation & shared helpers:
     - `SinmaiDualSide/Core/GameHandles.cs`, `SinmaiDualSide/Core/SidePhaseTracker.cs`,
       `SinmaiDualSide/Core/SplitGuards.cs`, and dual-process adaptations/refactoring across
