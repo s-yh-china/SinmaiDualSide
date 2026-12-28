@@ -4,7 +4,7 @@ using SinmaiDualSide;
 using SinmaiDualSide.Core;
 using SinmaiDualSide.Sidecar;
 
-[assembly: MelonInfo(typeof(SinmaiDualSideMod), "SinmaiDualSide", "0.1.0-alpha", "violetc & toto")]
+[assembly: MelonInfo(typeof(SinmaiDualSideMod), "SinmaiDualSide", "0.2.0-alpha", "violetc & toto")]
 [assembly: MelonGame("sega-interactive", "Sinmai")]
 [assembly: MelonPriority(-1000)]
 [assembly: HarmonyDontPatchAll]
