@@ -29,6 +29,9 @@ internal static class NativeAudioBridge
         internal uint Encoding;
         internal uint BufferFrames;
         internal uint PeriodFrames;
+        internal uint HostStreamFlags;
+        internal uint Reserved;
+        internal ulong HostFrameClock;
         internal ulong HostCallbacks;
         internal ulong SidecarCallbacks;
         internal ulong MixUnderruns;
@@ -95,7 +98,11 @@ internal static class NativeAudioBridge
     internal static void SetMixEnabled(bool enabled)
     {
         if (!_active || _setMixEnabled == null) return;
-        try { _setMixEnabled(enabled ? 1 : 0); }
+        try
+        {
+            if (!enabled) LogStatus("mixEnd");
+            _setMixEnabled(enabled ? 1 : 0);
+        }
         catch { /* ignore */ }
     }
 
@@ -116,12 +123,15 @@ internal static class NativeAudioBridge
             Warn($"NativeAudioBridge_Init failed (rc={rc})");
     }
 
-    private static void AfterGameMainAwake()
+    private static void AfterGameMainAwake() => LogStatus("awake");
+
+    private static void LogStatus(string tag)
     {
         if (_getStatus == null || _getStatus(out var st) == 0) return;
         var enc = st.Encoding switch { 1 => "Float32", 2 => "Int32", 3 => "Int16", _ => $"Enc{st.Encoding}" };
         var mode = st.IsExclusive != 0 ? "Exclusive" : "Shared";
-        Log($"NativeAudioBridge status: hostReady={st.HostReady} mode={mode} {st.Channels}ch {st.SampleRate}Hz {st.BitsPerSample}bit({enc}) buf={st.BufferFrames} period={st.PeriodFrames} hostCb={st.HostCallbacks} scCb={st.SidecarCallbacks}");
+        var avg = st.HostCallbacks > 0 ? st.HostFrameClock / st.HostCallbacks : 0;
+        Log($"NativeAudioBridge[{tag}]: hostReady={st.HostReady} mode={mode} flags=0x{st.HostStreamFlags:X} {st.Channels}ch {st.SampleRate}Hz {st.BitsPerSample}bit({enc}) buf={st.BufferFrames} period={st.PeriodFrames} avg={avg} hostCb={st.HostCallbacks} scCb={st.SidecarCallbacks} under={st.MixUnderruns} over={st.MixOverruns}");
     }
 
     private static bool EnsureLoaded()

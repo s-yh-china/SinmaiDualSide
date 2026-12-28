@@ -55,11 +55,13 @@ struct alignas(64) SharedAudioHeader {
     uint32_t hostBufferFrames;
     uint32_t hostPeriodFrames;
     int64_t  hostPeriodHns;
+    uint32_t hostStreamFlags;
     uint32_t hostFormatBytes;
     uint8_t  hostFormatRaw[64]; // WAVEFORMATEXTENSIBLE (40B)
 
     // Sidecar negotiated format (usually identical to Host)
     std::atomic<uint32_t> sidecarReady;
+    std::atomic<uint32_t> sidecarNeedsTick;
     uint32_t sidecarChannels;
     uint32_t sidecarSampleRate;
     uint32_t sidecarBitsPerSample;
@@ -69,6 +71,7 @@ struct alignas(64) SharedAudioHeader {
     // Lock-free SPSC ring buffer indices (in audio frames, monotonically increasing)
     alignas(64) std::atomic<uint64_t> writeFrame;
     alignas(64) std::atomic<uint64_t> readFrame;
+    alignas(64) std::atomic<uint32_t> mixPrimed;
     alignas(64) std::atomic<uint64_t> hostFrameClock;
     std::atomic<uint32_t> hostLastBurstFrames;
     std::atomic<uint64_t> hostCallbacks;
@@ -91,6 +94,9 @@ struct AudioBridgeStatus {
     uint32_t encoding;
     uint32_t bufferFrames;
     uint32_t periodFrames;
+    uint32_t hostStreamFlags;
+    uint32_t reserved;
+    uint64_t hostFrameClock;
     uint64_t hostCallbacks;
     uint64_t sidecarCallbacks;
     uint64_t mixUnderruns;
@@ -253,17 +259,31 @@ static void MixFromRingBuffer(uint8_t* dst, uint32_t numFrames, DWORD* flags) {
 
     uint64_t w = g_shm->writeFrame.load(std::memory_order_acquire);
     uint64_t r = g_shm->readFrame.load(std::memory_order_relaxed);
-    if (w <= r) {
-        g_shm->mixUnderruns.fetch_add(1, std::memory_order_relaxed);
-        return;
+    uint64_t avail = (w > r) ? (w - r) : 0;
+
+    // Maintain a small, fixed prime cushion (~8ms @ 48kHz for sub-period callbacks, or 2x burst)
+    // so scheduling jitter between Host and Sidecar never causes audible underrun clicks.
+    const uint64_t targetLead = std::min<uint64_t>(1024ULL, std::max<uint64_t>(384ULL, static_cast<uint64_t>(numFrames) * 2ULL));
+    if (g_shm->mixPrimed.load(std::memory_order_relaxed) == 0) {
+        if (avail < targetLead) return;
+        if (avail > targetLead * 2ULL) {
+            r = w - targetLead;
+            avail = targetLead;
+        }
+        g_shm->mixPrimed.store(1u, std::memory_order_relaxed);
     }
 
-    uint64_t avail = w - r;
-    const uint64_t maxQueued = std::max<uint64_t>(numFrames * 3ULL, 2048ULL);
+    if (avail < numFrames) {
+        g_shm->mixUnderruns.fetch_add(1, std::memory_order_relaxed);
+        g_shm->mixPrimed.store(0u, std::memory_order_relaxed);
+        if (avail == 0) return;
+    }
+
+    const uint64_t maxQueued = std::max<uint64_t>(targetLead * 3ULL, static_cast<uint64_t>(numFrames) * 4ULL);
     if (avail > maxQueued) {
-        // Drop stale excess frames to keep 2P latency strictly bounded (~1-2 periods).
-        r = w - static_cast<uint64_t>(numFrames) * 2ULL;
-        avail = w - r;
+        // Drop stale excess frames to keep 2P latency strictly bounded at targetLead.
+        r = w - targetLead;
+        avail = targetLead;
         g_shm->mixOverruns.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -386,7 +406,9 @@ public:
             }
             g_shm->hostFrameClock.fetch_add(NumFramesWritten, std::memory_order_release);
             g_shm->hostCallbacks.fetch_add(1, std::memory_order_relaxed);
-            if (g_tickEvent) SetEvent(g_tickEvent);
+            if (g_tickEvent && g_shm->sidecarNeedsTick.load(std::memory_order_relaxed) != 0) {
+                SetEvent(g_tickEvent);
+            }
         }
         return hr;
     }
@@ -455,6 +477,7 @@ public:
             g_shm->hostBufferFrames = bufFrames;
             g_shm->hostPeriodFrames = pFrames;
             g_shm->hostPeriodHns = effPeriod;
+            g_shm->hostStreamFlags = StreamFlags;
             uint32_t fmtBytes = static_cast<uint32_t>(sizeof(WAVEFORMATEX) + pFormat->cbSize);
             if (fmtBytes > sizeof(g_shm->hostFormatRaw)) fmtBytes = sizeof(g_shm->hostFormatRaw);
             g_shm->hostFormatBytes = fmtBytes;
@@ -657,8 +680,8 @@ class VirtualAudioClient;
 
 class VirtualAudioClock final : public IAudioClock {
 public:
-    VirtualAudioClock(uint64_t freq, std::atomic<uint64_t>* playedBytes)
-        : _ref(1), _freq(freq), _playedBytes(playedBytes) {}
+    VirtualAudioClock(VirtualAudioClient* owner, uint64_t freq);
+    ~VirtualAudioClock();
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
@@ -682,19 +705,7 @@ public:
         *pu64Frequency = _freq;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetPosition(UINT64* pu64Position, UINT64* pu64QPCPosition) override {
-        if (!pu64Position) return E_POINTER;
-        *pu64Position = _playedBytes ? _playedBytes->load(std::memory_order_acquire) : 0;
-        if (pu64QPCPosition) {
-            LARGE_INTEGER qpc{}, freq{};
-            QueryPerformanceCounter(&qpc);
-            QueryPerformanceFrequency(&freq);
-            *pu64QPCPosition = freq.QuadPart > 0
-                ? static_cast<UINT64>((static_cast<double>(qpc.QuadPart) / static_cast<double>(freq.QuadPart)) * 10000000.0)
-                : 0;
-        }
-        return S_OK;
-    }
+    HRESULT STDMETHODCALLTYPE GetPosition(UINT64* pu64Position, UINT64* pu64QPCPosition) override;
     HRESULT STDMETHODCALLTYPE GetCharacteristics(DWORD* pdwCharacteristics) override {
         if (!pdwCharacteristics) return E_POINTER;
         *pdwCharacteristics = AUDIOCLOCK_CHARACTERISTIC_FIXED_FREQ;
@@ -703,8 +714,8 @@ public:
 
 private:
     std::atomic<LONG> _ref;
+    VirtualAudioClient* _owner;
     uint64_t _freq;
-    std::atomic<uint64_t>* _playedBytes;
 };
 
 class VirtualSimpleAudioVolume final : public ISimpleAudioVolume {
@@ -798,8 +809,11 @@ public:
         if (_bufferFrames < _periodFrames) _bufferFrames = _periodFrames;
 
         _staging = new uint8_t[static_cast<size_t>(_bufferFrames) * _blockAlign]();
-        _padding.store(0, std::memory_order_relaxed);
-        _playedBytes.store(0, std::memory_order_relaxed);
+        _writtenFrames.store(0, std::memory_order_relaxed);
+        _baseHostClock = 0;
+        _pausedElapsed = 0;
+        _hasClockBase = false;
+        QueryPerformanceFrequency(&_qpcFreq);
 
         if (g_shm) {
             g_shm->sidecarChannels = _channels;
@@ -831,7 +845,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetCurrentPadding(UINT32* pNumPaddingFrames) override {
         if (!pNumPaddingFrames) return E_POINTER;
         if (!_initialized) return AUDCLNT_E_NOT_INITIALIZED;
-        *pNumPaddingFrames = _padding.load(std::memory_order_acquire);
+        *pNumPaddingFrames = ComputeCurrentPadding();
         return S_OK;
     }
 
@@ -880,12 +894,17 @@ public:
     HRESULT STDMETHODCALLTYPE Start() override {
         if (!_initialized) return AUDCLNT_E_NOT_INITIALIZED;
         if (_running.exchange(true)) return AUDCLNT_E_NOT_STOPPED;
-        _clockThread = CreateThread(nullptr, 0, &VirtualAudioClient::ClockThreadProc, this, 0, nullptr);
+        CaptureClockBase();
+        if (_eventDriven) {
+            if (g_shm) g_shm->sidecarNeedsTick.store(1u, std::memory_order_release);
+            _clockThread = CreateThread(nullptr, 0, &VirtualAudioClient::ClockThreadProc, this, 0, nullptr);
+        }
         return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE Stop() override {
         if (!_initialized) return AUDCLNT_E_NOT_INITIALIZED;
+        _pausedElapsed = GetElapsedFrames();
         StopClockThread();
         return S_OK;
     }
@@ -893,7 +912,9 @@ public:
     HRESULT STDMETHODCALLTYPE Reset() override {
         if (!_initialized) return AUDCLNT_E_NOT_INITIALIZED;
         if (_running.load()) return AUDCLNT_E_NOT_STOPPED;
-        _padding.store(0, std::memory_order_release);
+        _writtenFrames.store(0, std::memory_order_release);
+        _pausedElapsed = 0;
+        _hasClockBase = false;
         return S_OK;
     }
 
@@ -904,6 +925,10 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE GetService(REFIID riid, void** ppv) override;
+
+    uint64_t GetPlayedBytesNow() {
+        return GetElapsedFrames() * _blockAlign;
+    }
 
     HRESULT RenderGetBuffer(UINT32 numFrames, BYTE** ppData) {
         if (!ppData) return E_POINTER;
@@ -918,15 +943,56 @@ public:
         if (numFrames > 0) {
             bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
             WriteToRingBuffer(_staging, numFrames, silent);
-            uint32_t cur = _padding.load(std::memory_order_relaxed);
-            uint32_t next = std::min(_bufferFrames, cur + numFrames);
-            _padding.store(next, std::memory_order_release);
+            _writtenFrames.fetch_add(numFrames, std::memory_order_release);
             if (g_shm) g_shm->sidecarCallbacks.fetch_add(1, std::memory_order_relaxed);
         }
         return S_OK;
     }
 
 private:
+    void CaptureClockBase() {
+        if (g_shm && g_shm->hostReady.load(std::memory_order_acquire) != 0) {
+            uint64_t h = g_shm->hostFrameClock.load(std::memory_order_acquire);
+            _baseHostClock = (h >= _pausedElapsed) ? (h - _pausedElapsed) : 0;
+            _useHostClock = true;
+        } else {
+            QueryPerformanceCounter(&_baseQpc);
+            _useHostClock = false;
+        }
+        _hasClockBase = true;
+    }
+
+    uint64_t GetElapsedFrames() {
+        if (!_hasClockBase) return _pausedElapsed;
+        uint64_t elapsed = _pausedElapsed;
+        if (_useHostClock && g_shm) {
+            uint64_t h = g_shm->hostFrameClock.load(std::memory_order_acquire);
+            elapsed = (h >= _baseHostClock) ? (h - _baseHostClock) : 0;
+        } else if (_qpcFreq.QuadPart > 0) {
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            double sec = static_cast<double>(now.QuadPart - _baseQpc.QuadPart) / static_cast<double>(_qpcFreq.QuadPart);
+            elapsed = _pausedElapsed + static_cast<uint64_t>(sec > 0.0 ? sec * static_cast<double>(_sampleRate) : 0.0);
+        }
+        return elapsed;
+    }
+
+    UINT32 ComputeCurrentPadding() {
+        if (!_running.load(std::memory_order_acquire)) {
+            uint64_t w = _writtenFrames.load(std::memory_order_acquire);
+            return static_cast<UINT32>(std::min<uint64_t>(w, _bufferFrames));
+        }
+        uint64_t elapsed = GetElapsedFrames();
+        uint64_t written = _writtenFrames.load(std::memory_order_acquire);
+        if (elapsed >= written) {
+            // Re-anchor written counter if Sidecar fell behind (e.g. during startup/stall) so it catches up smoothly without a burst.
+            _writtenFrames.store(elapsed, std::memory_order_release);
+            return 0;
+        }
+        uint64_t queued = written - elapsed;
+        return static_cast<UINT32>(std::min<uint64_t>(queued, _bufferFrames));
+    }
+
     const WAVEFORMATEX* GetTargetFormat(WAVEFORMATEXTENSIBLE* fallback) const {
         if (g_shm && g_shm->hostReady.load(std::memory_order_acquire) != 0 && g_shm->hostFormatBytes >= sizeof(WAVEFORMATEX)) {
             return reinterpret_cast<const WAVEFORMATEX*>(g_shm->hostFormatRaw);
@@ -937,6 +1003,9 @@ private:
 
     void StopClockThread() {
         _running.store(false, std::memory_order_release);
+        if (_eventDriven && g_shm) {
+            g_shm->sidecarNeedsTick.store(0u, std::memory_order_release);
+        }
         if (_clockThread) {
             WaitForSingleObject(_clockThread, 500);
             CloseHandle(_clockThread);
@@ -949,34 +1018,27 @@ private:
         DWORD taskIdx = 0;
         HANDLE avrt = AvSetMmThreadCharacteristicsA("Pro Audio", &taskIdx);
 
-        // Kick CRI once immediately on Start so it fills the initial buffer without waiting.
-        if (self->_eventDriven && self->_criEvent) {
-            SetEvent(self->_criEvent);
-        }
+        if (self->_criEvent) SetEvent(self->_criEvent);
 
         const DWORD fallbackMs = std::max<DWORD>(4, static_cast<DWORD>((self->_periodHns + 9999) / 10000));
+        uint64_t lastSignaledElapsed = self->GetElapsedFrames();
         while (self->_running.load(std::memory_order_acquire)) {
             if (g_tickEvent) {
-                WaitForSingleObject(g_tickEvent, fallbackMs + 6);
+                WaitForSingleObject(g_tickEvent, fallbackMs + 4);
             } else {
                 Sleep(fallbackMs);
             }
             if (!self->_running.load(std::memory_order_acquire)) break;
 
-            uint32_t burst = self->_periodFrames;
-            if (g_shm) {
+            uint64_t elapsed = self->GetElapsedFrames();
+            uint32_t step = self->_periodFrames;
+            if (self->_shareMode == AUDCLNT_SHAREMODE_SHARED && g_shm) {
                 uint32_t hb = g_shm->hostLastBurstFrames.load(std::memory_order_relaxed);
-                if (hb > 0 && hb <= self->_bufferFrames) burst = hb;
+                if (hb >= 64u && hb < step) step = hb;
             }
-            uint32_t cur = self->_padding.load(std::memory_order_acquire);
-            uint32_t consume = std::min(cur, burst);
-            if (consume > 0) {
-                self->_padding.store(cur - consume, std::memory_order_release);
-            }
-            self->_playedBytes.fetch_add(static_cast<uint64_t>(burst) * self->_blockAlign, std::memory_order_release);
-
-            if (self->_eventDriven && self->_criEvent) {
-                SetEvent(self->_criEvent);
+            if (elapsed >= lastSignaledElapsed + step) {
+                lastSignaledElapsed = elapsed;
+                if (self->_criEvent) SetEvent(self->_criEvent);
             }
         }
 
@@ -999,8 +1061,13 @@ private:
     HANDLE _criEvent = nullptr;
     HANDLE _clockThread = nullptr;
     std::atomic<bool> _running{false};
-    std::atomic<uint32_t> _padding{0};
-    std::atomic<uint64_t> _playedBytes{0};
+    std::atomic<uint64_t> _writtenFrames{0};
+    uint64_t _baseHostClock = 0;
+    uint64_t _pausedElapsed = 0;
+    bool _hasClockBase = false;
+    bool _useHostClock = false;
+    LARGE_INTEGER _qpcFreq{};
+    LARGE_INTEGER _baseQpc{};
 };
 
 class VirtualAudioRenderClient final : public IAudioRenderClient {
@@ -1041,6 +1108,29 @@ private:
     VirtualAudioClient* _owner;
 };
 
+VirtualAudioClock::VirtualAudioClock(VirtualAudioClient* owner, uint64_t freq)
+    : _ref(1), _owner(owner), _freq(freq) {
+    if (_owner) _owner->AddRef();
+}
+
+VirtualAudioClock::~VirtualAudioClock() {
+    if (_owner) _owner->Release();
+}
+
+HRESULT STDMETHODCALLTYPE VirtualAudioClock::GetPosition(UINT64* pu64Position, UINT64* pu64QPCPosition) {
+    if (!pu64Position) return E_POINTER;
+    *pu64Position = _owner ? _owner->GetPlayedBytesNow() : 0;
+    if (pu64QPCPosition) {
+        LARGE_INTEGER qpc{}, freq{};
+        QueryPerformanceCounter(&qpc);
+        QueryPerformanceFrequency(&freq);
+        *pu64QPCPosition = freq.QuadPart > 0
+            ? static_cast<UINT64>((static_cast<double>(qpc.QuadPart) / static_cast<double>(freq.QuadPart)) * 10000000.0)
+            : 0;
+    }
+    return S_OK;
+}
+
 HRESULT STDMETHODCALLTYPE VirtualAudioClient::GetService(REFIID riid, void** ppv) {
     if (!ppv) return E_POINTER;
     if (!_initialized) return AUDCLNT_E_NOT_INITIALIZED;
@@ -1049,7 +1139,7 @@ HRESULT STDMETHODCALLTYPE VirtualAudioClient::GetService(REFIID riid, void** ppv
         return S_OK;
     }
     if (IsEqualIID(riid, __uuidof(IAudioClock))) {
-        *ppv = static_cast<IAudioClock*>(new VirtualAudioClock(static_cast<uint64_t>(_sampleRate) * _blockAlign, &_playedBytes));
+        *ppv = static_cast<IAudioClock*>(new VirtualAudioClock(this, static_cast<uint64_t>(_sampleRate) * _blockAlign));
         return S_OK;
     }
     if (IsEqualIID(riid, __uuidof(ISimpleAudioVolume))) {
@@ -1366,12 +1456,14 @@ __declspec(dllexport) int __cdecl AudioBridge_Init(int isHost, int port) {
 __declspec(dllexport) void __cdecl AudioBridge_SetMixEnabled(int enabled) {
     if (!g_shm) return;
     if (enabled != 0) {
-        // Flush any stale frames before starting to mix so 2P starts with minimum latency.
+        // Flush stale standby frames and require a small prime cushion before starting to mix.
+        g_shm->mixPrimed.store(0u, std::memory_order_relaxed);
         uint64_t w = g_shm->writeFrame.load(std::memory_order_acquire);
         g_shm->readFrame.store(w, std::memory_order_release);
         g_shm->mixEnabled.store(1u, std::memory_order_release);
     } else {
         g_shm->mixEnabled.store(0u, std::memory_order_release);
+        g_shm->mixPrimed.store(0u, std::memory_order_relaxed);
     }
 }
 
@@ -1389,6 +1481,8 @@ __declspec(dllexport) int __cdecl AudioBridge_GetStatus(AudioBridgeStatus* outSt
         outStatus->encoding = g_shm->hostEncoding;
         outStatus->bufferFrames = g_shm->hostBufferFrames;
         outStatus->periodFrames = g_shm->hostPeriodFrames;
+        outStatus->hostStreamFlags = g_shm->hostStreamFlags;
+        outStatus->hostFrameClock = g_shm->hostFrameClock.load(std::memory_order_relaxed);
         outStatus->hostCallbacks = g_shm->hostCallbacks.load(std::memory_order_relaxed);
         outStatus->sidecarCallbacks = g_shm->sidecarCallbacks.load(std::memory_order_relaxed);
         outStatus->mixUnderruns = g_shm->mixUnderruns.load(std::memory_order_relaxed);
