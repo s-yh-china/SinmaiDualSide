@@ -14,6 +14,7 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <ksmedia.h>
 #include <avrt.h>
+#include <mmsystem.h>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -22,6 +23,11 @@
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "avrt.lib")
+#pragma comment(lib, "winmm.lib")
+
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
 
 namespace {
 
@@ -73,6 +79,7 @@ struct alignas(64) SharedAudioHeader {
     alignas(64) std::atomic<uint64_t> readFrame;
     alignas(64) std::atomic<uint32_t> mixPrimed;
     alignas(64) std::atomic<uint64_t> hostFrameClock;
+    std::atomic<uint64_t> sidecarFrameClock;
     std::atomic<uint32_t> hostLastBurstFrames;
     std::atomic<uint64_t> hostCallbacks;
     std::atomic<uint64_t> sidecarCallbacks;
@@ -95,8 +102,13 @@ struct AudioBridgeStatus {
     uint32_t bufferFrames;
     uint32_t periodFrames;
     uint32_t hostStreamFlags;
+    uint32_t sidecarChannels;
+    uint32_t sidecarSampleRate;
+    uint32_t sidecarBitsPerSample;
+    uint32_t sidecarEncoding;
     uint32_t reserved;
     uint64_t hostFrameClock;
+    uint64_t sidecarFrameClock;
     uint64_t hostCallbacks;
     uint64_t sidecarCallbacks;
     uint64_t mixUnderruns;
@@ -106,9 +118,25 @@ struct AudioBridgeStatus {
 static bool g_initialized = false;
 static bool g_isHost = false;
 static bool g_hookInstalled = false;
+static bool g_timerPeriodRaised = false;
 static HANDLE g_shmHandle = nullptr;
 static SharedAudioHeader* g_shm = nullptr;
 static HANDLE g_tickEvent = nullptr;
+
+static void ConfigureRealtimeProcessTimer() {
+    // Prevent Windows 11 EcoQoS / background window throttling from coarsening Sleep(1) to 15.625ms in Sidecar.
+    PROCESS_POWER_THROTTLING_STATE pts{};
+    pts.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    pts.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    pts.StateMask = 0;
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pts, sizeof(pts));
+
+    if (!g_timerPeriodRaised) {
+        if (timeBeginPeriod(1) == TIMERR_NOERROR) {
+            g_timerPeriodRaised = true;
+        }
+    }
+}
 
 using CoCreateInstanceFn = HRESULT(WINAPI*)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
 static CoCreateInstanceFn g_origCoCreateInstance = nullptr;
@@ -275,8 +303,11 @@ static void MixFromRingBuffer(uint8_t* dst, uint32_t numFrames, DWORD* flags) {
 
     if (avail < numFrames) {
         g_shm->mixUnderruns.fetch_add(1, std::memory_order_relaxed);
-        g_shm->mixPrimed.store(0u, std::memory_order_relaxed);
-        if (avail == 0) return;
+        if (avail == 0) {
+            // Only re-prime if completely starved so minor jitter doesn't amplify into an 8ms silence gap.
+            g_shm->mixPrimed.store(0u, std::memory_order_relaxed);
+            return;
+        }
     }
 
     const uint64_t maxQueued = std::max<uint64_t>(targetLead * 3ULL, static_cast<uint64_t>(numFrames) * 4ULL);
@@ -797,14 +828,19 @@ public:
         if (g_shm && g_shm->hostReady.load(std::memory_order_acquire) != 0 && g_shm->hostPeriodFrames > 0) {
             _periodHns = g_shm->hostPeriodHns;
             _periodFrames = g_shm->hostPeriodFrames;
-            _bufferFrames = ShareMode == AUDCLNT_SHAREMODE_EXCLUSIVE
-                ? g_shm->hostBufferFrames
-                : std::max<uint32_t>(g_shm->hostBufferFrames, _periodFrames * 2u);
+            // Give Timer-Driven virtual buffer enough headroom (>= 32ms @ 48kHz) so even a brief OS scheduling
+            // hiccup never clips a single frame; actual 2P latency is governed solely by MixFromRingBuffer's targetLead.
+            const uint32_t minTimerBuf = std::max<uint32_t>(_sampleRate / 30u, _periodFrames * 2u);
+            _bufferFrames = _eventDriven
+                ? (ShareMode == AUDCLNT_SHAREMODE_EXCLUSIVE
+                    ? g_shm->hostBufferFrames
+                    : std::max<uint32_t>(g_shm->hostBufferFrames, _periodFrames * 2u))
+                : std::max<uint32_t>(g_shm->hostBufferFrames, minTimerBuf);
         } else {
             _periodHns = hnsPeriodicity > 0 ? hnsPeriodicity : (hnsBufferDuration > 0 ? hnsBufferDuration : 100000);
             _periodFrames = static_cast<uint32_t>((static_cast<uint64_t>(_periodHns) * _sampleRate + 5000000ULL) / 10000000ULL);
             if (_periodFrames == 0) _periodFrames = 480;
-            _bufferFrames = _periodFrames * 2u;
+            _bufferFrames = _eventDriven ? (_periodFrames * 2u) : std::max<uint32_t>(_sampleRate / 30u, _periodFrames * 2u);
         }
         if (_bufferFrames < _periodFrames) _bufferFrames = _periodFrames;
 
@@ -940,11 +976,19 @@ public:
 
     HRESULT RenderReleaseBuffer(UINT32 numFrames, DWORD flags) {
         if (!_initialized) return AUDCLNT_E_NOT_INITIALIZED;
+        if (!_renderThreadBoosted.exchange(true, std::memory_order_relaxed)) {
+            DWORD taskIdx = 0;
+            AvSetMmThreadCharacteristicsA("Pro Audio", &taskIdx);
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        }
         if (numFrames > 0) {
             bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
             WriteToRingBuffer(_staging, numFrames, silent);
             _writtenFrames.fetch_add(numFrames, std::memory_order_release);
-            if (g_shm) g_shm->sidecarCallbacks.fetch_add(1, std::memory_order_relaxed);
+            if (g_shm) {
+                g_shm->sidecarFrameClock.fetch_add(numFrames, std::memory_order_relaxed);
+                g_shm->sidecarCallbacks.fetch_add(1, std::memory_order_relaxed);
+            }
         }
         return S_OK;
     }
@@ -985,8 +1029,12 @@ private:
         uint64_t elapsed = GetElapsedFrames();
         uint64_t written = _writtenFrames.load(std::memory_order_acquire);
         if (elapsed >= written) {
-            // Re-anchor written counter if Sidecar fell behind (e.g. during startup/stall) so it catches up smoothly without a burst.
-            _writtenFrames.store(elapsed, std::memory_order_release);
+            // Only drop deficit if Sidecar stalled severely (> 100ms, e.g. scene load freeze).
+            // For small momentary lags, keep _writtenFrames intact and report padding=0 so CRI catches up lossless.
+            const uint64_t maxCatchup = static_cast<uint64_t>(_sampleRate) / 10ULL; // 100ms
+            if (elapsed - written > maxCatchup) {
+                _writtenFrames.store(elapsed, std::memory_order_release);
+            }
             return 0;
         }
         uint64_t queued = written - elapsed;
@@ -1061,6 +1109,7 @@ private:
     HANDLE _criEvent = nullptr;
     HANDLE _clockThread = nullptr;
     std::atomic<bool> _running{false};
+    std::atomic<bool> _renderThreadBoosted{false};
     std::atomic<uint64_t> _writtenFrames{0};
     uint64_t _baseHostClock = 0;
     uint64_t _pausedElapsed = 0;
@@ -1407,6 +1456,9 @@ extern "C" {
 __declspec(dllexport) int __cdecl AudioBridge_Init(int isHost, int port) {
     if (g_initialized) return g_hookInstalled ? 1 : 0;
     g_isHost = (isHost != 0);
+    if (!g_isHost) {
+        ConfigureRealtimeProcessTimer();
+    }
 
     wchar_t shmName[128]{};
     wchar_t evtName[128]{};
@@ -1482,7 +1534,12 @@ __declspec(dllexport) int __cdecl AudioBridge_GetStatus(AudioBridgeStatus* outSt
         outStatus->bufferFrames = g_shm->hostBufferFrames;
         outStatus->periodFrames = g_shm->hostPeriodFrames;
         outStatus->hostStreamFlags = g_shm->hostStreamFlags;
+        outStatus->sidecarChannels = g_shm->sidecarChannels;
+        outStatus->sidecarSampleRate = g_shm->sidecarSampleRate;
+        outStatus->sidecarBitsPerSample = g_shm->sidecarBitsPerSample;
+        outStatus->sidecarEncoding = g_shm->sidecarEncoding;
         outStatus->hostFrameClock = g_shm->hostFrameClock.load(std::memory_order_relaxed);
+        outStatus->sidecarFrameClock = g_shm->sidecarFrameClock.load(std::memory_order_relaxed);
         outStatus->hostCallbacks = g_shm->hostCallbacks.load(std::memory_order_relaxed);
         outStatus->sidecarCallbacks = g_shm->sidecarCallbacks.load(std::memory_order_relaxed);
         outStatus->mixUnderruns = g_shm->mixUnderruns.load(std::memory_order_relaxed);
@@ -1492,8 +1549,13 @@ __declspec(dllexport) int __cdecl AudioBridge_GetStatus(AudioBridgeStatus* outSt
 }
 
 __declspec(dllexport) void __cdecl AudioBridge_Shutdown() {
-    if (g_shm && g_isHost) {
-        g_shm->mixEnabled.store(0u, std::memory_order_release);
+    if (g_shm) {
+        if (g_isHost) {
+            g_shm->mixEnabled.store(0u, std::memory_order_release);
+        } else {
+            g_shm->sidecarReady.store(0u, std::memory_order_release);
+            g_shm->sidecarNeedsTick.store(0u, std::memory_order_release);
+        }
     }
     if (g_iatSlot && g_origCoCreateInstance) {
         DWORD oldProt = 0;
@@ -1515,6 +1577,10 @@ __declspec(dllexport) void __cdecl AudioBridge_Shutdown() {
     if (g_shmHandle) {
         CloseHandle(g_shmHandle);
         g_shmHandle = nullptr;
+    }
+    if (g_timerPeriodRaised) {
+        timeEndPeriod(1);
+        g_timerPeriodRaised = false;
     }
     g_hookInstalled = false;
     g_initialized = false;

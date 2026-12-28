@@ -30,8 +30,13 @@ internal static class NativeAudioBridge
         internal uint BufferFrames;
         internal uint PeriodFrames;
         internal uint HostStreamFlags;
+        internal uint SidecarChannels;
+        internal uint SidecarSampleRate;
+        internal uint SidecarBitsPerSample;
+        internal uint SidecarEncoding;
         internal uint Reserved;
         internal ulong HostFrameClock;
+        internal ulong SidecarFrameClock;
         internal ulong HostCallbacks;
         internal ulong SidecarCallbacks;
         internal ulong MixUnderruns;
@@ -128,10 +133,11 @@ internal static class NativeAudioBridge
     private static void LogStatus(string tag)
     {
         if (_getStatus == null || _getStatus(out var st) == 0) return;
-        var enc = st.Encoding switch { 1 => "Float32", 2 => "Int32", 3 => "Int16", _ => $"Enc{st.Encoding}" };
+        static string Enc(uint e) => e switch { 1 => "Float32", 2 => "Int32", 3 => "Int16", _ => $"Enc{e}" };
         var mode = st.IsExclusive != 0 ? "Exclusive" : "Shared";
-        var avg = st.HostCallbacks > 0 ? st.HostFrameClock / st.HostCallbacks : 0;
-        Log($"NativeAudioBridge[{tag}]: hostReady={st.HostReady} mode={mode} flags=0x{st.HostStreamFlags:X} {st.Channels}ch {st.SampleRate}Hz {st.BitsPerSample}bit({enc}) buf={st.BufferFrames} period={st.PeriodFrames} avg={avg} hostCb={st.HostCallbacks} scCb={st.SidecarCallbacks} under={st.MixUnderruns} over={st.MixOverruns}");
+        var hAvg = st.HostCallbacks > 0 ? st.HostFrameClock / st.HostCallbacks : 0;
+        var sAvg = st.SidecarCallbacks > 0 ? st.SidecarFrameClock / st.SidecarCallbacks : 0;
+        Log($"NativeAudioBridge[{tag}]: hostReady={st.HostReady} mode={mode} flags=0x{st.HostStreamFlags:X} host={st.Channels}ch/{st.SampleRate}Hz/{st.BitsPerSample}b({Enc(st.Encoding)}) sc={st.SidecarChannels}ch/{st.SidecarSampleRate}Hz/{st.SidecarBitsPerSample}b({Enc(st.SidecarEncoding)}) buf={st.BufferFrames} period={st.PeriodFrames} hAvg={hAvg} sAvg={sAvg} hFrm={st.HostFrameClock} sFrm={st.SidecarFrameClock} hostCb={st.HostCallbacks} scCb={st.SidecarCallbacks} under={st.MixUnderruns} over={st.MixOverruns}");
     }
 
     private static bool EnsureLoaded()
