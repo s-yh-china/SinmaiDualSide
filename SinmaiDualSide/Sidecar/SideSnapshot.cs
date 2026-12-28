@@ -113,6 +113,7 @@ internal static class SideSnapshot
         internal bool IsOnline;
         internal int CreditNow, CreditRemain, CoinToCredit;
         internal bool CreditFreePlay;
+        internal byte HoldProgress;
 
         internal byte[] ToBytes()
         {
@@ -138,6 +139,7 @@ internal static class SideSnapshot
                 if (IsOnline) flags |= 1 << 6;
                 if (CreditFreePlay) flags |= 1 << 7;
                 w.Write(flags);
+                w.Write(HoldProgress);
             }
             return ms.ToArray();
         }
@@ -168,6 +170,7 @@ internal static class SideSnapshot
             hb.IsFreedomMode = (flags & 1 << 5) != 0;
             hb.IsOnline = (flags & 1 << 6) != 0;
             hb.CreditFreePlay = (flags & 1 << 7) != 0;
+            hb.HoldProgress = data.Length > 45 ? r.ReadByte() : (byte)0;
             return hb;
         }
     }

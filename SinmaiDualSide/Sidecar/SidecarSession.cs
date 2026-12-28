@@ -88,6 +88,8 @@ internal static class SidecarSession
             postfix: new HarmonyMethod(typeof(SidecarSession), nameof(OnJvsTrigger)));
         h.Patch(AccessTools.Method(typeof(InputManager), nameof(InputManager.GetTouchPanelAreaDown), [typeof(int), typeof(Area)]),
             postfix: new HarmonyMethod(typeof(SidecarSession), nameof(OnTouchDown)));
+        h.Patch(AccessTools.Method(typeof(InputManager), nameof(InputManager.GetTouchPanelAreaPush), [typeof(int), typeof(Area)]),
+            postfix: new HarmonyMethod(typeof(SidecarSession), nameof(OnTouchPush)));
         h.Patch(AccessTools.Method(typeof(GameProcess), "OnUpdate"),
             postfix: new HarmonyMethod(typeof(SidecarSession), nameof(AfterGameUpdate)));
     }
@@ -154,9 +156,10 @@ internal static class SidecarSession
         _wasAtTitle = atTitle;
 
         var now = Time.unscaledTime;
-        if (now >= _nextHeartbeatAt)
+        var interval = HeartbeatInterval();
+        if (now >= _nextHeartbeatAt || _nextHeartbeatAt - now > interval)
         {
-            _nextHeartbeatAt = now + 0.1f;
+            _nextHeartbeatAt = now + interval;
             SendHeartbeat();
         }
     }
@@ -185,10 +188,13 @@ internal static class SidecarSession
         _link.Send(IpcMsgType.RejoinRequest);
     }
 
+    private static float HeartbeatInterval() =>
+        SideChoice.IsHoldingActive || PeerState is { HoldProgress: > 0 } ? 0.033f : 0.1f;
+
     internal static void SendHeartbeatNow()
     {
         if (!IsSessionActive || _link == null) return;
-        _nextHeartbeatAt = Time.unscaledTime + 0.1f;
+        _nextHeartbeatAt = Time.unscaledTime + HeartbeatInterval();
         SendHeartbeat();
     }
 
@@ -501,7 +507,8 @@ internal static class SidecarSession
             BusyTitle = busyTitle,
             IsEntry = Singleton<UserDataManager>.Instance.GetUserData(1)?.IsEntry ?? false,
             IsFreedomMode = GameManager.IsFreedomMode,
-            ActiveUserId = EntrySplitGuard.GetLocalActiveUserId(_box, 1)
+            ActiveUserId = EntrySplitGuard.GetLocalActiveUserId(_box, 1),
+            HoldProgress = SideChoice.LocalHoldByte
         };
         _link?.Send(IpcMsgType.Heartbeat, hb.ToBytes());
     }
@@ -571,6 +578,13 @@ internal static class SidecarSession
     {
         if (__result || __0 != 1 || Time.frameCount != _inputTriggerFrame) return;
         if ((_touchMask & 1UL << (int)__1) != 0) __result = true;
+    }
+
+    private static void OnTouchPush(int __0, Area __1, ref bool __result)
+    {
+        if (__result || __0 != 1 || _inputTriggerFrame < 0) return;
+        var f = Time.frameCount;
+        if (f >= _inputTriggerFrame && f < _inputReleaseFrame && (_touchMask & 1UL << (int)__1) != 0) __result = true;
     }
 
     private static void AfterGameUpdate()

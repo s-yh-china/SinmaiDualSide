@@ -193,10 +193,13 @@ internal static class DualProcessHost
         return true;
     }
 
+    private static float HeartbeatInterval() =>
+        SideChoice.IsHoldingActive || PeerState is { HoldProgress: > 0 } ? 0.033f : 0.1f;
+
     internal static void SendHeartbeatNow()
     {
         if (!IsSplit || _link == null) return;
-        _nextHeartbeatAt = Time.unscaledTime + 0.1f;
+        _nextHeartbeatAt = Time.unscaledTime + HeartbeatInterval();
         SendHostHeartbeat();
     }
 
@@ -245,10 +248,14 @@ internal static class DualProcessHost
             }
         }
 
-        if (IsSplit && now >= _nextHeartbeatAt)
+        if (IsSplit)
         {
-            _nextHeartbeatAt = now + 0.1f;
-            SendHostHeartbeat();
+            var interval = HeartbeatInterval();
+            if (now >= _nextHeartbeatAt || _nextHeartbeatAt - now > interval)
+            {
+                _nextHeartbeatAt = now + interval;
+                SendHostHeartbeat();
+            }
         }
     }
 
@@ -420,7 +427,8 @@ internal static class DualProcessHost
             CreditNow = am?.Credit?.NowCredit ?? 0,
             CreditRemain = am?.Credit?.Remain ?? 0,
             CoinToCredit = am?.Credit?.CoinToCredit ?? 1,
-            CreditFreePlay = am?.Credit?.IsFreePlay() ?? false
+            CreditFreePlay = am?.Credit?.IsFreePlay() ?? false,
+            HoldProgress = SideChoice.LocalHoldByte
         };
         _link?.Send(IpcMsgType.Heartbeat, hb.ToBytes());
     }

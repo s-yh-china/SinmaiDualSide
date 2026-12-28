@@ -21,7 +21,19 @@ namespace SinmaiDualSide.Core;
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class SideChoice
 {
-    private enum Offer { None, Apart, Together, Wait, Uneven }
+    private enum Offer { None, Apart, Together }
+
+    private const float HoldFillSeconds = 0.60f;
+    private const float HoldDrainSeconds = 0.25f;
+    private const float CueRearmThreshold = 0.9f;
+    private const float PeerSmoothSpeed = 8f;
+    private const float PlateAtY = -352f, BarAtY = PlateAtY - 56f, ClockY = -486f;
+
+    private static readonly Color32 P1Pink = new(255, 94, 156, 255);
+    private static readonly Color32 P2Blue = new(46, 168, 255, 255);
+    private static readonly Color32 BarFillColor = new(16, 28, 52, 215);
+    private static readonly Color32 ClockFillColor = new(20, 48, 96, 225);
+    private static readonly Color32 CapsuleEdgeColor = new(255, 255, 255, 238);
 
     private static readonly Area[] Touch = [Area.E5, Area.D5];
 
@@ -35,8 +47,19 @@ internal static class SideChoice
 
     private static readonly Plate[] Plates = new Plate[2];
     private static readonly IdlePlate[] IdlePlates = new IdlePlate[2];
+    private static readonly float[] _hold = new float[2];
+    private static readonly bool[] _cuePlayed = new bool[2];
+    private static float _peerHoldSmooth;
+    private static float _idleHold;
+    private static int _idleHoldSide = -1;
+    private static bool _rejoinSent;
+    private static bool _rejoinRequested;
+    private static byte _localHoldByte;
     private static FadeProcess _curtain;
     private static Action _behind;
+
+    internal static byte LocalHoldByte => _localHoldByte;
+    internal static bool IsHoldingActive => _localHoldByte > 0;
 
     private static FieldInfo Need(string name) => AccessTools.Field(typeof(MusicSelectProcess), name) ?? throw new MissingFieldException(nameof(MusicSelectProcess), name);
 
@@ -56,6 +79,7 @@ internal static class SideChoice
     {
         _curtain = null;
         _behind = null;
+        ResetPairHolds(keepRejoinFlag: false);
         HideIdlePlates();
     }
 
@@ -101,6 +125,7 @@ internal static class SideChoice
         HideIdlePlates();
         if (SplitGuards.IsPartFading || DualProcessHost.IsPartPending)
         {
+            ResetPairHolds(keepRejoinFlag: false);
             Plates[0]?.Hide();
             Plates[1]?.Hide();
             return;
@@ -110,6 +135,7 @@ internal static class SideChoice
         var titleA = AtTitle(boxA, out var busyA);
         if (titleA && !busyA && peer is { AtTitle: true, BusyTitle: false })
         {
+            ResetPairHolds(keepRejoinFlag: false);
             DualProcessHost.AbortToSingle();
             return;
         }
@@ -117,31 +143,59 @@ internal static class SideChoice
         var select = Select(boxA);
         var eligible = select != null && select.IsEntry(0) && peer is { IsEntry: true }
             && !GameManager.IsCourseMode && !GameManager.IsEventMode && !GameManager.IsTutorial && !select.IsConnectionFolder();
-        var here = eligible && Choosing(select, 0);
-        var offer = ResolveSplitOffer(0, here, peer, out var even);
-        Show(0, select, offer, suppressBottomUi: eligible && IsSelectPage(select, 0), allowClock: true);
+        var canRejoin = eligible && CanRejoinPeer(0, peer);
+        var suppress = canRejoin && IsSelectPage(select, 0);
+        var offer = canRejoin && Choosing(select, 0) ? Offer.Together : Offer.None;
+        if (offer == Offer.None)
+        {
+            ResetPairHolds(keepRejoinFlag: _curtain != null || _rejoinRequested);
+            Show(0, select, Offer.None, suppressBottomUi: suppress, allowClock: true, 0f, 0f, 0f);
+            return;
+        }
 
-        if (!here || _curtain != null || !Touched(0)) return;
-        SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, 0);
-        if (!even) return;
-        TriggerHostRejoin(boxA, select);
+        if (_curtain != null || _rejoinRequested)
+        {
+            _localHoldByte = 0;
+            Show(0, select, offer, suppressBottomUi: true, allowClock: true, 0f, 0f, 0f);
+            return;
+        }
+
+        var dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+        _hold[0] = StepHold(_hold[0], Holding(0), dt);
+        SetLocalHoldByte(_hold[0]);
+        var peerTarget = Mathf.Clamp01(peer.HoldProgress * 0.01f);
+        _peerHoldSmooth = Mathf.MoveTowards(_peerHoldSmooth, peerTarget, PeerSmoothSpeed * dt);
+
+        if (_hold[0] >= 1f && peer.HoldProgress >= 100)
+        {
+            ResetPairHolds(keepRejoinFlag: true);
+            Show(0, select, offer, suppressBottomUi: true, allowClock: true, 0f, 0f, 0f);
+            SoundManager.PlaySE(Cue.SE_SYS_FIX, 0);
+            TriggerHostRejoin(boxA, select);
+            return;
+        }
+
+        CheckHalfCue(_hold[0], ref _cuePlayed[0], 0);
+        Show(0, select, offer, suppressBottomUi: true, allowClock: true, _hold[0], _peerHoldSmooth, _hold[0]);
     }
 
     internal static void TriggerHostRejoinFromRemote(ProcessDataContainer boxA)
     {
-        if (!DualProcessHost.IsSplit || _curtain != null) return;
+        if (!DualProcessHost.IsSplit || _curtain != null || _rejoinRequested) return;
         var select = Select(boxA);
         var peer = DualProcessHost.PeerState;
         if (select == null || !select.IsEntry(0) || !Choosing(select, 0) || select.IsConnectionFolder()
             || GameManager.IsCourseMode || GameManager.IsEventMode || GameManager.IsTutorial) return;
         if (peer is not { IsEntry: true, ChoosingMusic: true } || peer.IsFreedomMode != GameManager.IsFreedomMode) return;
         if (EntrySplitGuard.IsDuplicatePeerUser(0, peer) || !TracksMatch(peer)) return;
+        ResetPairHolds(keepRejoinFlag: true);
         SoundManager.PlaySE(Cue.SE_SYS_FIX, 0);
         TriggerHostRejoin(boxA, select);
     }
 
     private static void TriggerHostRejoin(ProcessDataContainer boxA, MusicSelectProcess select)
     {
+        _rejoinRequested = true;
         KeepPlace(select);
         var captured = select;
         DualProcessHost.RequestRejoin(() =>
@@ -156,26 +210,57 @@ internal static class SideChoice
         var select = Select(boxB);
         var eligible = select != null && select.IsEntry(1) && peer is { IsEntry: true }
             && !GameManager.IsCourseMode && !GameManager.IsEventMode && !GameManager.IsTutorial && !select.IsConnectionFolder();
-        var here = eligible && Choosing(select, 1);
-        var offer = ResolveSplitOffer(1, here, peer, out var even);
-        Show(1, select, offer, suppressBottomUi: eligible && IsSelectPage(select, 1), allowClock: true);
+        var canRejoin = eligible && CanRejoinPeer(1, peer);
+        var suppress = canRejoin && IsSelectPage(select, 1);
+        var offer = canRejoin && Choosing(select, 1) ? Offer.Together : Offer.None;
+        if (offer == Offer.None)
+        {
+            ResetPairHolds(keepRejoinFlag: false);
+            Show(1, select, Offer.None, suppressBottomUi: suppress, allowClock: true, 0f, 0f, 0f);
+            return;
+        }
 
-        if (!here || _curtain != null || !Touched(1)) return;
-        SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, 1);
-        if (!even) return;
-        KeepPlace(select);
-        SidecarSession.RequestRejoin();
+        if (_curtain != null)
+        {
+            _localHoldByte = 0;
+            Show(1, select, offer, suppressBottomUi: true, allowClock: true, 0f, 0f, 0f);
+            return;
+        }
+
+        var dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+        var pressed = Holding(1);
+        _hold[1] = StepHold(_hold[1], pressed, dt);
+        SetLocalHoldByte(_hold[1]);
+        if (!pressed && _hold[1] <= 0f) _rejoinSent = false;
+        var peerTarget = Mathf.Clamp01(peer.HoldProgress * 0.01f);
+        _peerHoldSmooth = Mathf.MoveTowards(_peerHoldSmooth, peerTarget, PeerSmoothSpeed * dt);
+
+        if (_hold[1] >= 1f && peer.HoldProgress >= 100)
+        {
+            if (!_rejoinSent)
+            {
+                _rejoinSent = true;
+                _hold[1] = 0f;
+                _cuePlayed[1] = false;
+                _peerHoldSmooth = 0f;
+                _localHoldByte = 0;
+                SoundManager.PlaySE(Cue.SE_SYS_FIX, 1);
+                KeepPlace(select);
+                SidecarSession.RequestRejoin();
+            }
+            Show(1, select, offer, suppressBottomUi: true, allowClock: true, 0f, 0f, 0f);
+            return;
+        }
+
+        CheckHalfCue(_hold[1], ref _cuePlayed[1], 1);
+        Show(1, select, offer, suppressBottomUi: true, allowClock: true, _peerHoldSmooth, _hold[1], _hold[1]);
     }
 
-    private static Offer ResolveSplitOffer(int localSeat, bool here, SideSnapshot.HeartbeatPayload peer, out bool even)
-    {
-        var peerChoosing = peer is { IsEntry: true, ChoosingMusic: true };
-        var both = here && peerChoosing;
-        even = both && peer.IsFreedomMode == GameManager.IsFreedomMode
-            && !EntrySplitGuard.IsDuplicatePeerUser(localSeat, peer)
-            && TracksMatch(peer);
-        return !here ? Offer.None : even ? Offer.Together : both ? Offer.Uneven : Offer.Wait;
-    }
+    private static bool CanRejoinPeer(int localSeat, SideSnapshot.HeartbeatPayload peer) =>
+        peer is { IsEntry: true, ChoosingMusic: true }
+        && peer.IsFreedomMode == GameManager.IsFreedomMode
+        && !EntrySplitGuard.IsDuplicatePeerUser(localSeat, peer)
+        && TracksMatch(peer);
 
     private static bool TracksMatch(SideSnapshot.HeartbeatPayload peer) =>
         peer != null
@@ -185,24 +270,52 @@ internal static class SideChoice
 
     private static void Together(ProcessDataContainer box)
     {
+        _peerHoldSmooth = 0f;
+        _rejoinSent = false;
+        _rejoinRequested = false;
+        _localHoldByte = 0;
+
         var select = Select(box);
         var bothEntered = select != null && select.IsEntry(0) && select.IsEntry(1);
         var eligible = DualProcessHost.IsSidecarReady && bothEntered
             && !GameManager.IsCourseMode && !GameManager.IsEventMode && !GameManager.IsTutorial && !select.IsConnectionFolder();
         var offer = eligible && Choosing(select, 0) && Choosing(select, 1);
-        for (var player = 0; player < 2; player++)
-            Show(player, select, offer ? Offer.Apart : Offer.None, suppressBottomUi: eligible && IsSelectPage(select, player), allowClock: bothEntered);
 
-        if (offer && (Touched(0) || Touched(1)))
+        if (!offer || _curtain != null)
         {
-            HideIdlePlates();
-            for (var player = 0; player < 2; player++) SoundManager.PlaySE(Cue.SE_SYS_FIX, player);
+            if (!offer)
+            {
+                _hold[0] = _hold[1] = 0f;
+                _cuePlayed[0] = _cuePlayed[1] = false;
+            }
+            for (var player = 0; player < 2; player++)
+                Show(player, select, offer ? Offer.Apart : Offer.None, suppressBottomUi: eligible && IsSelectPage(select, player), allowClock: bothEntered, 0f, 0f, 0f);
+            if (!offer) UpdateSoloIdleSplit(box, select);
+            return;
+        }
+
+        HideIdlePlates();
+        var dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+        _hold[0] = StepHold(_hold[0], Holding(0), dt);
+        _hold[1] = StepHold(_hold[1], Holding(1), dt);
+
+        if (_hold[0] >= 1f && _hold[1] >= 1f)
+        {
+            ResetPairHolds(keepRejoinFlag: false);
+            for (var player = 0; player < 2; player++)
+            {
+                Show(player, select, Offer.Apart, suppressBottomUi: true, allowClock: bothEntered, 0f, 0f, 0f);
+                SoundManager.PlaySE(Cue.SE_SYS_FIX, player);
+            }
             Behind(Leave(select, box, new MusicSelectProcess(box)), curtain =>
                 DualSideRuntime.Part(curtain, ((GameObject[])Curtains.GetValue(curtain))[1].transform));
             return;
         }
 
-        UpdateSoloIdleSplit(box, select);
+        CheckHalfCue(_hold[0], ref _cuePlayed[0], 0);
+        CheckHalfCue(_hold[1], ref _cuePlayed[1], 1);
+        for (var player = 0; player < 2; player++)
+            Show(player, select, Offer.Apart, suppressBottomUi: true, allowClock: bothEntered, _hold[0], _hold[1], _hold[player]);
     }
 
     private static void UpdateSoloIdleSplit(ProcessDataContainer box, MusicSelectProcess select)
@@ -224,6 +337,7 @@ internal static class SideChoice
             return;
         }
 
+        var dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
         if (entry0)
         {
             // 1P solo -> idle right screen (2P) can open standalone 2P Advertise at any time without interrupting 1P.
@@ -231,11 +345,14 @@ internal static class SideChoice
             var m = monitors[1];
             if (!IsIdleMonitorUsable(m))
             {
+                ResetIdleHold();
                 IdlePlates[1]?.Hide();
                 return;
             }
-            ShowIdlePlate(1, m);
-            if (!Touched(1)) return;
+            if (_idleHoldSide != 1) { _idleHold = 0f; _idleHoldSide = 1; }
+            _idleHold = StepHold(_idleHold, Holding(1), dt);
+            ShowIdlePlate(1, m, _idleHold);
+            if (_idleHold < 1f) return;
             SoundManager.PlaySE(Cue.SE_SYS_FIX, 1);
             HideIdlePlates();
             DualProcessHost.OpenSidecarStandalone();
@@ -247,11 +364,14 @@ internal static class SideChoice
         var leftMon = monitors[0];
         if (select == null || !Choosing(select, 1) || select.IsConnectionFolder() || !IsIdleMonitorUsable(leftMon))
         {
+            ResetIdleHold();
             IdlePlates[0]?.Hide();
             return;
         }
-        ShowIdlePlate(0, leftMon);
-        if (!Touched(0)) return;
+        if (_idleHoldSide != 0) { _idleHold = 0f; _idleHoldSide = 0; }
+        _idleHold = StepHold(_idleHold, Holding(0), dt);
+        ShowIdlePlate(0, leftMon, _idleHold);
+        if (_idleHold < 1f) return;
         SoundManager.PlaySE(Cue.SE_SYS_FIX, 0);
         HideIdlePlates();
         Behind(Leave(select, box, new AdvertiseProcess(box)), curtain =>
@@ -281,23 +401,62 @@ internal static class SideChoice
         return main != null && main.gameObject.activeSelf;
     }
 
-    private static void ShowIdlePlate(int side, PleaseWaitMonitor monitor)
+    private static void ShowIdlePlate(int side, PleaseWaitMonitor monitor, float progress)
     {
         var plate = IdlePlates[side];
         if (plate == null || plate.Monitor != monitor)
-            plate = IdlePlates[side] = new IdlePlate(monitor);
-        plate.Show();
+            plate = IdlePlates[side] = new IdlePlate(monitor, side);
+        plate.Show(progress);
     }
 
     private static void HideIdlePlates()
     {
+        ResetIdleHold();
         IdlePlates[0]?.Hide();
         IdlePlates[1]?.Hide();
     }
 
-    private static bool Touched(int player)
+    private static void ResetIdleHold()
     {
-        foreach (var area in Touch) if (InputManager.GetTouchPanelAreaDown(player, area)) return true;
+        _idleHold = 0f;
+        _idleHoldSide = -1;
+    }
+
+    private static void ResetPairHolds(bool keepRejoinFlag)
+    {
+        _hold[0] = _hold[1] = 0f;
+        _cuePlayed[0] = _cuePlayed[1] = false;
+        _peerHoldSmooth = 0f;
+        _localHoldByte = 0;
+        if (!keepRejoinFlag)
+        {
+            _rejoinSent = false;
+            _rejoinRequested = false;
+        }
+    }
+
+    private static void SetLocalHoldByte(float value) =>
+        _localHoldByte = (byte)Mathf.Clamp(Mathf.RoundToInt(value * 100f), 0, 100);
+
+    private static float StepHold(float current, bool pressed, float dt) =>
+        Mathf.MoveTowards(current, pressed ? 1f : 0f, dt / (pressed ? HoldFillSeconds : HoldDrainSeconds));
+
+    private static void CheckHalfCue(float progress, ref bool played, int side)
+    {
+        if (progress >= 1f && !played)
+        {
+            played = true;
+            SoundManager.PlaySE(Cue.SE_SYS_CURSOR, side);
+        }
+        else if (progress < CueRearmThreshold)
+        {
+            played = false;
+        }
+    }
+
+    private static bool Holding(int player)
+    {
+        foreach (var area in Touch) if (InputManager.GetTouchPanelAreaPush(player, area)) return true;
         return false;
     }
 
@@ -386,8 +545,10 @@ internal static class SideChoice
     }
 
     private static readonly Dictionary<Offer, Sprite> Faces = new();
+    private static readonly Dictionary<string, Sprite> Capsules = new();
 
-    private static void Show(int player, MusicSelectProcess select, Offer offer, bool suppressBottomUi, bool allowClock)
+    private static void Show(int player, MusicSelectProcess select, Offer offer, bool suppressBottomUi, bool allowClock,
+        float leftProgress, float rightProgress, float localProgress)
     {
         var monitor = select?.MonitorArray[player];
         var plate = Plates[player];
@@ -399,7 +560,7 @@ internal static class SideChoice
             plate = Plates[player] = new Plate(monitor);
         }
         plate.SetSuppressBottomUi(suppressBottomUi);
-        plate.Show(offer, allowClock);
+        plate.Show(offer, allowClock, leftProgress, rightProgress, localProgress);
     }
 
     private static Sprite Face(Offer offer)
@@ -416,10 +577,64 @@ internal static class SideChoice
         }
         var image = new Texture2D(2, 2, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave };
         image.LoadImage(bytes);
-        image.filterMode = FilterMode.Point;
+        image.filterMode = FilterMode.Bilinear;
         face = Sprite.Create(image, new Rect(0, 0, image.width, image.height), new Vector2(0.5f, 0.5f));
         face.hideFlags = HideFlags.HideAndDontSave;
         return Faces[offer] = face;
+    }
+
+    private static Sprite Capsule(int w, int h, float stroke, Color32 fill, Color32 edge)
+    {
+        var key = $"{w}x{h}:{stroke}:{fill.r},{fill.g},{fill.b},{fill.a}:{edge.r},{edge.g},{edge.b},{edge.a}";
+        if (Capsules.TryGetValue(key, out var cached)) return cached;
+        var tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
+        {
+            hideFlags = HideFlags.HideAndDontSave,
+            filterMode = FilterMode.Bilinear,
+            wrapMode = TextureWrapMode.Clamp
+        };
+        var pixels = new Color32[w * h];
+        var cx = w * 0.5f;
+        var cy = h * 0.5f;
+        var r = h * 0.5f - 1f;
+        var halfStraight = Mathf.Max(0f, cx - h * 0.5f);
+        for (var y = 0; y < h; y++)
+        {
+            var dy = y + 0.5f - cy;
+            for (var x = 0; x < w; x++)
+            {
+                var dx = Mathf.Max(0f, Mathf.Abs(x + 0.5f - cx) - halfStraight);
+                var dist = Mathf.Sqrt(dx * dx + dy * dy) - r;
+                var alpha = Mathf.Clamp01(0.5f - dist);
+                if (alpha <= 0f) { pixels[y * w + x] = default; continue; }
+                var t = stroke > 0f ? Mathf.Clamp01(0.5f + dist + stroke) : 0f;
+                var c = Color32.Lerp(fill, edge, t);
+                c.a = (byte)Mathf.RoundToInt(c.a * alpha);
+                pixels[y * w + x] = c;
+            }
+        }
+        tex.SetPixels32(pixels);
+        tex.Apply(false, true);
+        var sprite = Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f));
+        sprite.hideFlags = HideFlags.HideAndDontSave;
+        return Capsules[key] = sprite;
+    }
+
+    private static GameObject Child(Transform parent, string name, Vector2 at)
+    {
+        var child = new GameObject(name, typeof(RectTransform)) { layer = parent.gameObject.layer };
+        var place = (RectTransform)child.transform;
+        place.SetParent(parent, false);
+        place.anchorMin = place.anchorMax = place.pivot = new Vector2(0.5f, 0.5f);
+        place.anchoredPosition = at;
+        return child;
+    }
+
+    private static float PlateScale(float since, float localProgress)
+    {
+        var grown = Mathf.Clamp01((Time.unscaledTime - since) / 0.18f);
+        var pop = 0.7f + 0.3f * Mathf.Sin(grown * Mathf.PI * 0.62f) / Mathf.Sin(Mathf.PI * 0.62f);
+        return pop * (1f + 0.03f * Mathf.Clamp01(localProgress));
     }
 
     private static Font _clockFont;
@@ -432,9 +647,69 @@ internal static class SideChoice
         return _clockFont;
     }
 
+    private sealed class HoldBar
+    {
+        private readonly GameObject _root;
+        private readonly Image _left, _right;
+
+        internal HoldBar(Transform parent, Vector2 at, bool dual, int singleSide)
+        {
+            _root = Child(parent, "HoldBar", at);
+            var frame = _root.AddComponent<Image>();
+            frame.sprite = Capsule(504, 28, 3f, BarFillColor, CapsuleEdgeColor);
+            frame.raycastTarget = false;
+            ((RectTransform)_root.transform).sizeDelta = new Vector2(252f, 14f);
+
+            var fillSprite = Capsule(240, 20, 0f, Color.white, Color.white);
+            if (dual)
+            {
+                _left = MakeFill(_root.transform, "FillL", new Vector2(-62f, 0f), new Vector2(120f, 10f), fillSprite, P1Pink, Image.OriginHorizontal.Left);
+                _right = MakeFill(_root.transform, "FillR", new Vector2(62f, 0f), new Vector2(120f, 10f), fillSprite, P2Blue, Image.OriginHorizontal.Right);
+                var divider = Child(_root.transform, "Divider", Vector2.zero).AddComponent<Image>();
+                divider.color = new Color32(255, 255, 255, 210);
+                divider.raycastTarget = false;
+                ((RectTransform)divider.transform).sizeDelta = new Vector2(2f, 10f);
+            }
+            else
+            {
+                _left = MakeFill(_root.transform, "Fill", Vector2.zero, new Vector2(244f, 10f), fillSprite, singleSide == 0 ? P1Pink : P2Blue, Image.OriginHorizontal.Left);
+            }
+            _root.SetActive(false);
+        }
+
+        private static Image MakeFill(Transform parent, string name, Vector2 at, Vector2 size, Sprite sprite, Color32 color, Image.OriginHorizontal origin)
+        {
+            var img = Child(parent, name, at).AddComponent<Image>();
+            img.sprite = sprite;
+            img.color = color;
+            img.type = Image.Type.Filled;
+            img.fillMethod = Image.FillMethod.Horizontal;
+            img.fillOrigin = (int)origin;
+            img.fillAmount = 0f;
+            img.raycastTarget = false;
+            ((RectTransform)img.transform).sizeDelta = size;
+            return img;
+        }
+
+        internal void Update(float left, float right)
+        {
+            var active = left > 0f || right > 0f;
+            if (_root.activeSelf != active) _root.SetActive(active);
+            if (!active) return;
+            _left.fillAmount = Mathf.Clamp01(left);
+            if (_right != null) _right.fillAmount = Mathf.Clamp01(right);
+        }
+
+        internal void Hide()
+        {
+            if (_root.activeSelf) _root.SetActive(false);
+            _left.fillAmount = 0f;
+            if (_right != null) _right.fillAmount = 0f;
+        }
+    }
+
     private sealed class Plate
     {
-        private const float AtY = -352f, ClockY = -480f;
         private static readonly Color32 NormalClockColor = new(255, 255, 255, 255);
         private static readonly Color32 OneMinuteClockColor = new(255, 178, 56, 255);
         private static readonly Color32 TenSecondClockColor = new(255, 72, 72, 255);
@@ -444,6 +719,7 @@ internal static class SideChoice
         internal bool SuppressBottomUi { get; private set; }
         private readonly GameObject _root, _clock;
         private readonly Image _face;
+        private readonly HoldBar _bar;
         private readonly Text _time;
         private Offer _offer;
         private float _since;
@@ -459,11 +735,13 @@ internal static class SideChoice
             front.overrideSorting = true;
             front.sortingLayerID = main.GetComponentInParent<Canvas>().sortingLayerID;
             front.sortingOrder = 32000;
-            _face = Child(_root.transform, "Plate", new Vector2(0, AtY)).AddComponent<Image>();
+            _face = Child(_root.transform, "Plate", new Vector2(0, PlateAtY)).AddComponent<Image>();
             _face.raycastTarget = false;
+            ((RectTransform)_face.transform).sizeDelta = new Vector2(300f, 96f);
+            _bar = new HoldBar(_root.transform, new Vector2(0, BarAtY), dual: true, singleSide: 0);
             _clock = Child(_root.transform, "Clock", new Vector2(0, ClockY));
             var pill = _clock.AddComponent<Image>();
-            pill.color = new Color32(58, 16, 110, 235);
+            pill.sprite = Capsule(352, 116, 5f, ClockFillColor, CapsuleEdgeColor);
             pill.raycastTarget = false;
             ((RectTransform)_clock.transform).sizeDelta = new Vector2(176, 58);
             var timeGo = Child(_clock.transform, "Time", new Vector2(0, 1f));
@@ -476,28 +754,19 @@ internal static class SideChoice
             _time.verticalOverflow = VerticalWrapMode.Overflow;
             _time.raycastTarget = false;
             var outline = timeGo.AddComponent<Outline>();
-            outline.effectColor = new Color32(18, 6, 36, 220);
+            outline.effectColor = new Color32(12, 24, 52, 220);
             outline.effectDistance = new Vector2(2f, -2f);
             ((RectTransform)_time.transform).sizeDelta = new Vector2(176, 58);
-        }
-
-        private static GameObject Child(Transform parent, string name, Vector2 at)
-        {
-            var child = new GameObject(name, typeof(RectTransform)) { layer = parent.gameObject.layer };
-            var place = (RectTransform)child.transform;
-            place.SetParent(parent, false);
-            place.anchorMin = place.anchorMax = place.pivot = new Vector2(0.5f, 0.5f);
-            place.anchoredPosition = at;
-            return child;
         }
 
         internal void Hide()
         {
             SetSuppressBottomUi(false);
+            _bar.Hide();
             if (_root) _root.SetActive(false);
         }
 
-        internal void Show(Offer offer, bool allowClock)
+        internal void Show(Offer offer, bool allowClock, float leftProgress, float rightProgress, float localProgress)
         {
             var runs = allowClock && GameManager.IsFreedomMode && GameManager.IsFreedomCountDown;
             var left = runs ? GameManager.GetFreedomModeMSec() : 0;
@@ -506,6 +775,7 @@ internal static class SideChoice
             if (!showPlate && !showClock)
             {
                 _offer = Offer.None;
+                _bar.Hide();
                 if (_root) _root.SetActive(false);
                 return;
             }
@@ -519,14 +789,14 @@ internal static class SideChoice
                     _offer = offer;
                     _since = Time.unscaledTime;
                     _face.sprite = Face(offer);
-                    _face.SetNativeSize();
                 }
-                var grown = Mathf.Clamp01((Time.unscaledTime - _since) / 0.18f);
-                _face.transform.localScale = Vector3.one * (0.7f + 0.3f * Mathf.Sin(grown * Mathf.PI * 0.62f) / Mathf.Sin(Mathf.PI * 0.62f));
+                _face.transform.localScale = Vector3.one * PlateScale(_since, localProgress);
+                _bar.Update(leftProgress, rightProgress);
             }
             else
             {
                 _offer = Offer.None;
+                _bar.Hide();
             }
 
             _clock.SetActive(showClock);
@@ -557,48 +827,40 @@ internal static class SideChoice
 
     private sealed class IdlePlate
     {
-        private const float AtY = -352f;
         internal readonly PleaseWaitMonitor Monitor;
         private readonly GameObject _root;
         private readonly Image _face;
+        private readonly HoldBar _bar;
         private bool _visible;
         private float _since;
 
-        internal IdlePlate(PleaseWaitMonitor monitor)
+        internal IdlePlate(PleaseWaitMonitor monitor, int side)
         {
             Monitor = monitor;
             var main = GetPleaseWaitMain(monitor) ?? throw new MissingMemberException("PleaseWaitMonitor Main");
-            _root = new GameObject("SinmaiDualSide.IdlePlateRoot", typeof(RectTransform)) { layer = main.gameObject.layer };
-            var rt = (RectTransform)_root.transform;
-            rt.SetParent(main, false);
-            rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(0.5f, 0.5f);
-            rt.anchoredPosition = Vector2.zero;
-
+            _root = Child(main, "SinmaiDualSide.IdlePlateRoot", Vector2.zero);
             var front = _root.AddComponent<Canvas>();
             front.overrideSorting = true;
             var parentCanvas = main.GetComponentInParent<Canvas>();
             if (parentCanvas != null) front.sortingLayerID = parentCanvas.sortingLayerID;
             front.sortingOrder = 32000;
 
-            var go = new GameObject("Plate", typeof(RectTransform)) { layer = main.gameObject.layer };
-            var pt = (RectTransform)go.transform;
-            pt.SetParent(_root.transform, false);
-            pt.anchorMin = pt.anchorMax = pt.pivot = new Vector2(0.5f, 0.5f);
-            pt.anchoredPosition = new Vector2(0, AtY);
-            _face = go.AddComponent<Image>();
+            _face = Child(_root.transform, "Plate", new Vector2(0, PlateAtY)).AddComponent<Image>();
             _face.raycastTarget = false;
             _face.sprite = Face(Offer.Apart);
-            _face.SetNativeSize();
+            ((RectTransform)_face.transform).sizeDelta = new Vector2(300f, 96f);
+            _bar = new HoldBar(_root.transform, new Vector2(0, BarAtY), dual: false, singleSide: side);
             _root.SetActive(false);
         }
 
         internal void Hide()
         {
             _visible = false;
+            _bar.Hide();
             if (_root) _root.SetActive(false);
         }
 
-        internal void Show()
+        internal void Show(float progress)
         {
             if (!_root) return;
             if (!_visible)
@@ -607,8 +869,8 @@ internal static class SideChoice
                 _since = Time.unscaledTime;
                 _root.SetActive(true);
             }
-            var grown = Mathf.Clamp01((Time.unscaledTime - _since) / 0.18f);
-            _face.transform.localScale = Vector3.one * (0.7f + 0.3f * Mathf.Sin(grown * Mathf.PI * 0.62f) / Mathf.Sin(Mathf.PI * 0.62f));
+            _face.transform.localScale = Vector3.one * PlateScale(_since, progress);
+            _bar.Update(progress, 0f);
         }
     }
 }
