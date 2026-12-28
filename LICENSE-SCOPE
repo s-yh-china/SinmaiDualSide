@@ -1,7 +1,7 @@
 # License Scope / 许可适用范围说明
 
 The MIT License in `LICENSE` applies ONLY to the source code, scripts,
-embedded upstream assets, and documentation authored in this repository
+embedded assets, and documentation authored in this repository
 (`Copyright (c) 2026 violetc`) and ported from `TOTO-git-q/amelauncher`
 (`Copyright (c) 2026 TOTO-git-q`, MIT License).
 
@@ -18,23 +18,23 @@ embedded upstream assets, and documentation authored in this repository
       `SidecarAmDaemonStub.cs`, `SidecarServiceProxy.cs`, `EntrySplitGuard.cs`,
       `SidecarSession.cs`, `SidecarWindow.cs`, `SidecarIpc.cs`, `SideSnapshot.cs`,
       `ObjectGraphCodec.cs`, `SidecarInputBridge.cs`
-  - Core isolation & shared helpers:
+  - Native WASAPI Exclusive/Shared audio mixer bridge & managed loader:
+    - `SinmaiDualSide.AudioBridge/AudioBridge.cpp`, `SinmaiDualSide.AudioBridge/build.ps1`
+    - `SinmaiDualSide/Audio/NativeAudioBridge.cs`
+  - Core isolation, TouchHold UI, embedded plate assets, and shared helpers:
     - `SinmaiDualSide/Core/GameHandles.cs`, `SinmaiDualSide/Core/SidePhaseTracker.cs`,
-      `SinmaiDualSide/Core/SplitGuards.cs`, and dual-process adaptations/refactoring across
+      `SinmaiDualSide/Core/SplitGuards.cs`, `SinmaiDualSide/Assets/side-apart.png`,
+      `SinmaiDualSide/Assets/side-together.png`, and dual-process adaptations/refactoring across
       `SinmaiDualSide/Core/*` and `SinmaiDualSide/Audio/SideSound.cs`
   - Diagnostics, benchmark harness, and documentation:
     - `SinmaiDualSide/Diagnostics/*`, `SinmaiDualSide.Bench/*`, `tools/bench.ps1`,
       `README.md`, `COMPATIBILITY.md`, `MOD_API.md`, `LICENSE-SCOPE`, and project files (`.sln`, `.csproj`, `.gitignore`)
-- **Upstream ported code & image assets (`Copyright (c) 2026 TOTO-git-q`, MIT License)**:
+- **Upstream ported code & design references (`Copyright (c) 2026 TOTO-git-q`, MIT License)**:
   - Initial managed dual-side interaction design and ported code derived from
     `https://github.com/TOTO-git-q/amelauncher/tree/dual-side` (primarily parts of
     `SinmaiDualSide/Core/SideChoice.cs`, `SinmaiDualSide/Core/SideInput.cs`,
-    `SinmaiDualSide/Core/FreedomForTwo.cs`, and `SinmaiDualSide/Audio/SideSound.cs`),
-    as well as the four embedded UI plate textures:
-    - `SinmaiDualSide/Assets/side-apart.png`
-    - `SinmaiDualSide/Assets/side-together.png`
-    - `SinmaiDualSide/Assets/side-wait.png`
-    - `SinmaiDualSide/Assets/side-uneven.png`
+    `SinmaiDualSide/Core/FreedomForTwo.cs`, `SinmaiDualSide/Audio/SideSound.cs`,
+    and low-latency audio tuning ideas in `NativeAudioBridge.cs` / `AudioBridge.cpp`).
 
 ## 2. Separately Licensed Subproject (`SinmaiDualSide.MaimollerIO/`) / 独立许可子项目
 

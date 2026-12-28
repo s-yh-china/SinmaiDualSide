@@ -6,16 +6,14 @@
 
 ## 用法
 
-两人照常刷卡登录、选普通模式或 FREEDOM 模式。进入分类页或选歌页后，圆屏底部中间会出现提示牌，触摸 **E5 或 D5**：
+两人照常刷卡登录、选普通模式或 FREEDOM 模式。满足条件进入分类页或选歌页后，圆屏底部中间会出现按钮，**两边同时长按 E5**（左粉右蓝各蓄满半圈合拢）即可切换：
 
-| 牌子 | 说明 |
+| 按钮 | 说明 |
 | --- | --- |
 | 各玩各的 | 拆开，1P 与 2P 各自独立选歌、打歌、结算 |
-| 拼机 | 两边都在选歌，且模式与已打曲数一致，按下后合回同一局 |
-| 拼机 等对方 | 对方还在打歌或结算 |
-| 拼机 曲数不同 | 两边已打曲数或模式不同，本局各自打完 |
+| 拼机 | 两边都在选歌且模式、已打曲数一致时显示，合回同一局 |
 
-单人游玩时，空闲屏底部也会显示「各玩各的」（1P 单刷时右屏随时可用，2P 单刷时在选歌或分类页左屏可用），按下即可让空闲侧进入标题页独立登录。拆开后任意一边先结束都能在标题页独立重新登录；两边都退回标题后会自动合回一台机。段位、活动、教程与店内联机不显示该牌。
+单人游玩时，空闲屏底部也会显示「各玩各的」（1P 单刷时右屏随时可用，2P 单刷时在选歌或分类页左屏可用），单边长按 **E5** 即可让空闲侧进入标题页独立登录。拆开后任意一边先结束都能在标题页独立重新登录；两边都退回标题后会自动合回一台机。条件不满足（如对方仍在打歌、曲数或模式不同、段位/活动/教程/店内联机）时不显示按钮。
 
 ## 安装
 
@@ -32,6 +30,7 @@
 
 - .NET SDK 8.0 及以上
 - .NET Framework 4.8
+- Visual Studio 2022（C++ x64 桌面开发工具链，用于构建原生音频桥）
 - 路边捡的游戏与 MelonLoader 依赖 DLL
 
 ### 依赖
@@ -54,4 +53,4 @@ Build/SinmaiDualSide.MaimollerIO.dll
 ## 致谢与许可
 
 - 本项目主体源码以 **MIT License** 开源，独立伴生子项目 `SinmaiDualSide.MaimollerIO` 源自 [AquaMai](https://github.com/MewoLab/AquaMai) 并以 **Apache-2.0** 开源，具体适用范围见 [LICENSE](LICENSE)、[LICENSE-SCOPE](LICENSE-SCOPE) 及 `SinmaiDualSide.MaimollerIO/` 下的许可文件。
-- 选歌页交互思路与四张按钮牌贴图（`side-apart.png`、`side-together.png`、`side-wait.png`、`side-uneven.png`）来自 [TOTO-git-q/amelauncher](https://github.com/TOTO-git-q/amelauncher/tree/dual-side)（MIT License, Copyright (c) 2026 TOTO-git-q）。
+- 选歌页分边交互思路、部分核心逻辑与部分低延迟音频优化参考自 [TOTO-git-q/amelauncher](https://github.com/TOTO-git-q/amelauncher/tree/dual-side)（MIT License, Copyright (c) 2026 TOTO-git-q）。
