@@ -1,8 +1,8 @@
 // SinmaiDualSide.AudioBridge — Native x64 WASAPI Exclusive + Lock-Free Shared-Memory Mixer Bridge.
 // Host keeps native WASAPI Exclusive (0ms added latency when unsplit / for 1P when split).
-// Sidecar runs against an in-memory virtual WASAPI render device phase-locked to Host's hardware period,
-// streaming 2P PCM into a lock-free SPSC ring buffer that Host mixes directly inside IAudioRenderClient::ReleaseBuffer
-// on Windows' native Pro Audio thread (completely immune to Mono GC stop-the-world pauses).
+// Sidecar runs against an in-memory virtual WASAPI render device phase-locked to Host's hardware frame clock,
+// streaming 2P PCM into a strict lock-free SPSC ring buffer mixed inside Host's IAudioRenderClient::ReleaseBuffer
+// on Windows' native Pro Audio thread (completely immune to Mono GC pauses).
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -35,7 +35,7 @@
 namespace {
 
 static constexpr uint32_t kShmMagic = 0x53444142u; // 'SDAB'
-static constexpr uint32_t kShmVersion = 1u;
+static constexpr uint32_t kShmVersion = 2u;
 static constexpr uint32_t kRingCapacityFrames = 16384u; // power of two (~341ms @ 48kHz)
 static constexpr uint32_t kRingMask = kRingCapacityFrames - 1u;
 static constexpr uint32_t kMaxBlockAlign = 32u; // up to 8ch * 4B
@@ -55,6 +55,7 @@ struct alignas(64) SharedAudioHeader {
     uint32_t version;
     std::atomic<uint32_t> hostReady;
     std::atomic<uint32_t> mixEnabled;
+    std::atomic<uint32_t> mixEpoch;
     std::atomic<uint32_t> hostShareMode; // 0 = Shared, 1 = Exclusive
     uint32_t hostChannels;
     uint32_t hostSampleRate;
@@ -78,10 +79,9 @@ struct alignas(64) SharedAudioHeader {
     uint32_t sidecarBlockAlign;
     uint32_t sidecarEncoding;
 
-    // Lock-free SPSC ring buffer indices (in audio frames, monotonically increasing)
+    // Strict SPSC ring indices: writeFrame is written only by Sidecar, readFrame only by Host audio thread.
     alignas(64) std::atomic<uint64_t> writeFrame;
     alignas(64) std::atomic<uint64_t> readFrame;
-    alignas(64) std::atomic<uint32_t> mixPrimed;
     alignas(64) std::atomic<uint64_t> hostFrameClock;
     std::atomic<uint64_t> sidecarFrameClock;
     std::atomic<uint32_t> hostLastBurstFrames;
@@ -127,6 +127,14 @@ static HANDLE g_shmHandle = nullptr;
 static SharedAudioHeader* g_shm = nullptr;
 static HANDLE g_tickEvent = nullptr;
 
+// Host-audio-thread-only mixer state (strictly single-writer)
+static uint32_t g_mixObservedEpoch = 0;
+static bool g_mixPrimed = false;
+
+using CoCreateInstanceFn = HRESULT(WINAPI*)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
+static CoCreateInstanceFn g_origCoCreateInstance = nullptr;
+static void** g_iatSlot = nullptr;
+
 static void ConfigureRealtimeProcessTimer() {
     // Prevent Windows 11 EcoQoS / background window throttling from coarsening Sleep(1) to 15.625ms in Sidecar.
     PROCESS_POWER_THROTTLING_STATE pts{};
@@ -135,16 +143,37 @@ static void ConfigureRealtimeProcessTimer() {
     pts.StateMask = 0;
     SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pts, sizeof(pts));
 
-    if (!g_timerPeriodRaised) {
-        if (timeBeginPeriod(1) == TIMERR_NOERROR) {
-            g_timerPeriodRaised = true;
-        }
+    if (!g_timerPeriodRaised && timeBeginPeriod(1) == TIMERR_NOERROR) {
+        g_timerPeriodRaised = true;
     }
 }
 
-using CoCreateInstanceFn = HRESULT(WINAPI*)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
-static CoCreateInstanceFn g_origCoCreateInstance = nullptr;
-static void** g_iatSlot = nullptr;
+static void BoostAudioThreadOnce(std::atomic<bool>& boosted) {
+    if (!boosted.exchange(true, std::memory_order_relaxed)) {
+        DWORD taskIdx = 0;
+        AvSetMmThreadCharacteristicsA("Pro Audio", &taskIdx);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    }
+}
+
+static void CleanupInitFailure() {
+    if (g_tickEvent) {
+        CloseHandle(g_tickEvent);
+        g_tickEvent = nullptr;
+    }
+    if (g_shm) {
+        UnmapViewOfFile(g_shm);
+        g_shm = nullptr;
+    }
+    if (g_shmHandle) {
+        CloseHandle(g_shmHandle);
+        g_shmHandle = nullptr;
+    }
+    if (g_timerPeriodRaised) {
+        timeEndPeriod(1);
+        g_timerPeriodRaised = false;
+    }
+}
 
 static SampleEncoding DetectEncoding(const WAVEFORMATEX* wf) {
     if (!wf) return kEncUnknown;
@@ -167,8 +196,8 @@ static SampleEncoding DetectEncoding(const WAVEFORMATEX* wf) {
 }
 
 static bool FormatsMatch(const WAVEFORMATEX* a, const WAVEFORMATEX* b) {
-    if (!a || !b) return false;
-    return a->nChannels == b->nChannels
+    return a && b
+        && a->nChannels == b->nChannels
         && a->nSamplesPerSec == b->nSamplesPerSec
         && a->wBitsPerSample == b->wBitsPerSample
         && DetectEncoding(a) == DetectEncoding(b);
@@ -190,23 +219,10 @@ static void FillFallbackFormat(WAVEFORMATEXTENSIBLE* out) {
 
 static float ReadSampleAsFloat(const uint8_t* ptr, uint32_t enc) {
     switch (enc) {
-        case kEncFloat32: {
-            float v;
-            std::memcpy(&v, ptr, 4);
-            return v;
-        }
-        case kEncInt32: {
-            int32_t v;
-            std::memcpy(&v, ptr, 4);
-            return static_cast<float>(v) * (1.0f / 2147483648.0f);
-        }
-        case kEncInt16: {
-            int16_t v;
-            std::memcpy(&v, ptr, 2);
-            return static_cast<float>(v) * (1.0f / 32768.0f);
-        }
-        default:
-            return 0.0f;
+        case kEncFloat32: { float v; std::memcpy(&v, ptr, 4); return v; }
+        case kEncInt32:   { int32_t v; std::memcpy(&v, ptr, 4); return static_cast<float>(v) * (1.0f / 2147483648.0f); }
+        case kEncInt16:   { int16_t v; std::memcpy(&v, ptr, 2); return static_cast<float>(v) * (1.0f / 32768.0f); }
+        default:          return 0.0f;
     }
 }
 
@@ -223,9 +239,7 @@ static void MixFloatIntoHostSample(uint8_t* dst, uint32_t hostEnc, float add) {
             int32_t cur;
             std::memcpy(&cur, dst, 4);
             int64_t sum = static_cast<int64_t>(cur) + static_cast<int64_t>(add * 2147483647.0f);
-            if (sum > INT32_MAX) sum = INT32_MAX;
-            else if (sum < INT32_MIN) sum = INT32_MIN;
-            int32_t out = static_cast<int32_t>(sum);
+            int32_t out = static_cast<int32_t>(std::max<int64_t>(INT32_MIN, std::min<int64_t>(INT32_MAX, sum)));
             std::memcpy(dst, &out, 4);
             break;
         }
@@ -233,9 +247,7 @@ static void MixFloatIntoHostSample(uint8_t* dst, uint32_t hostEnc, float add) {
             int16_t cur;
             std::memcpy(&cur, dst, 2);
             int32_t sum = static_cast<int32_t>(cur) + static_cast<int32_t>(add * 32767.0f);
-            if (sum > INT16_MAX) sum = INT16_MAX;
-            else if (sum < INT16_MIN) sum = INT16_MIN;
-            int16_t out = static_cast<int16_t>(sum);
+            int16_t out = static_cast<int16_t>(std::max<int32_t>(INT16_MIN, std::min<int32_t>(INT16_MAX, sum)));
             std::memcpy(dst, &out, 2);
             break;
         }
@@ -251,27 +263,20 @@ static void MixFramesSameFormat(uint8_t* dst, const uint8_t* src, uint32_t frame
         const auto* s = reinterpret_cast<const int32_t*>(src);
         for (uint32_t i = 0; i < samples; ++i) {
             int64_t v = static_cast<int64_t>(d[i]) + static_cast<int64_t>(s[i]);
-            if (v > INT32_MAX) v = INT32_MAX;
-            else if (v < INT32_MIN) v = INT32_MIN;
-            d[i] = static_cast<int32_t>(v);
+            d[i] = static_cast<int32_t>(std::max<int64_t>(INT32_MIN, std::min<int64_t>(INT32_MAX, v)));
         }
     } else if (enc == kEncFloat32) {
         auto* d = reinterpret_cast<float*>(dst);
         const auto* s = reinterpret_cast<const float*>(src);
         for (uint32_t i = 0; i < samples; ++i) {
-            float v = d[i] + s[i];
-            if (v > 1.0f) v = 1.0f;
-            else if (v < -1.0f) v = -1.0f;
-            d[i] = v;
+            d[i] = std::max(-1.0f, std::min(1.0f, d[i] + s[i]));
         }
     } else if (enc == kEncInt16) {
         auto* d = reinterpret_cast<int16_t*>(dst);
         const auto* s = reinterpret_cast<const int16_t*>(src);
         for (uint32_t i = 0; i < samples; ++i) {
             int32_t v = static_cast<int32_t>(d[i]) + static_cast<int32_t>(s[i]);
-            if (v > INT16_MAX) v = INT16_MAX;
-            else if (v < INT16_MIN) v = INT16_MIN;
-            d[i] = static_cast<int16_t>(v);
+            d[i] = static_cast<int16_t>(std::max<int32_t>(INT16_MIN, std::min<int32_t>(INT16_MAX, v)));
         }
     }
 }
@@ -290,33 +295,40 @@ static void MixFromRingBuffer(uint8_t* dst, uint32_t numFrames, DWORD* flags) {
     if (hCh == 0 || hAlign == 0 || sCh == 0 || sAlign == 0 || sAlign > kMaxBlockAlign) return;
 
     uint64_t w = g_shm->writeFrame.load(std::memory_order_acquire);
+    const uint32_t epoch = g_shm->mixEpoch.load(std::memory_order_acquire);
+    if (epoch != g_mixObservedEpoch) {
+        // Flush stale standby frames exclusively on the consumer thread to keep SPSC strictly single-writer.
+        g_mixObservedEpoch = epoch;
+        g_mixPrimed = false;
+        g_shm->readFrame.store(w, std::memory_order_release);
+        return;
+    }
+
     uint64_t r = g_shm->readFrame.load(std::memory_order_relaxed);
     uint64_t avail = (w > r) ? (w - r) : 0;
 
     // Maintain a tight, fixed prime cushion (~4ms @ 48kHz for sub-period callbacks, or 2x burst)
     // so scheduling jitter between Host and Sidecar never causes audible underrun clicks.
     const uint64_t targetLead = std::min<uint64_t>(1024ULL, std::max<uint64_t>(192ULL, static_cast<uint64_t>(numFrames) * 2ULL));
-    if (g_shm->mixPrimed.load(std::memory_order_relaxed) == 0) {
+    if (!g_mixPrimed) {
         if (avail < targetLead) return;
         if (avail > targetLead * 2ULL) {
             r = w - targetLead;
             avail = targetLead;
         }
-        g_shm->mixPrimed.store(1u, std::memory_order_relaxed);
+        g_mixPrimed = true;
     }
 
     if (avail < numFrames) {
         g_shm->mixUnderruns.fetch_add(1, std::memory_order_relaxed);
         if (avail == 0) {
-            // Only re-prime if completely starved so minor jitter doesn't amplify into an 8ms silence gap.
-            g_shm->mixPrimed.store(0u, std::memory_order_relaxed);
+            g_mixPrimed = false;
             return;
         }
     }
 
     const uint64_t maxQueued = std::max<uint64_t>(targetLead * 3ULL, static_cast<uint64_t>(numFrames) * 4ULL);
     if (avail > maxQueued) {
-        // Drop stale excess frames to keep 2P latency strictly bounded at targetLead.
         r = w - targetLead;
         avail = targetLead;
         g_shm->mixOverruns.fetch_add(1, std::memory_order_relaxed);
@@ -347,8 +359,7 @@ static void MixFromRingBuffer(uint8_t* dst, uint32_t numFrames, DWORD* flags) {
                 const uint8_t* sf = src + static_cast<size_t>(f) * sAlign;
                 uint8_t* df = out + static_cast<size_t>(f) * hAlign;
                 for (uint32_t c = 0; c < chMin; ++c) {
-                    float v = ReadSampleAsFloat(sf + c * sStep, sEnc);
-                    MixFloatIntoHostSample(df + c * hStep, hEnc, v);
+                    MixFloatIntoHostSample(df + c * hStep, hEnc, ReadSampleAsFloat(sf + c * sStep, sEnc));
                 }
             }
         }
@@ -367,10 +378,7 @@ static void WriteToRingBuffer(const uint8_t* src, uint32_t numFrames, bool silen
 
     uint64_t w = g_shm->writeFrame.load(std::memory_order_relaxed);
     uint64_t r = g_shm->readFrame.load(std::memory_order_acquire);
-    if (w - r + numFrames > kRingCapacityFrames) {
-        // Host didn't consume in time; skip write rather than corrupting unread data.
-        return;
-    }
+    if (w - r + numFrames > kRingCapacityFrames) return;
 
     uint32_t done = 0;
     while (done < numFrames) {
@@ -388,25 +396,22 @@ static void WriteToRingBuffer(const uint8_t* src, uint32_t numFrames, bool silen
     g_shm->writeFrame.store(w + numFrames, std::memory_order_release);
 }
 
-// ==================== Host-side thin COM wrappers ====================
+// ==================== Minimal COM reference-counting bases ====================
 
-class HostAudioRenderClient final : public IAudioRenderClient {
+template <typename Iface>
+class ComObject : public Iface {
 public:
-    explicit HostAudioRenderClient(IAudioRenderClient* real) : _ref(1), _real(real) {
-        if (_real) _real->AddRef();
-    }
-    ~HostAudioRenderClient() {
-        if (_real) _real->Release();
-    }
+    virtual ~ComObject() = default;
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IAudioRenderClient))) {
-            *ppv = static_cast<IAudioRenderClient*>(this);
+        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(Iface))) {
+            *ppv = static_cast<Iface*>(this);
             AddRef();
             return S_OK;
         }
-        return _real ? _real->QueryInterface(riid, ppv) : E_NOINTERFACE;
+        *ppv = nullptr;
+        return E_NOINTERFACE;
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
     ULONG STDMETHODCALLTYPE Release() override {
@@ -414,6 +419,36 @@ public:
         if (r == 0) delete this;
         return r;
     }
+
+private:
+    std::atomic<LONG> _ref{1};
+};
+
+template <typename Iface, bool DelegateQI = false>
+class ComWrapper : public ComObject<Iface> {
+public:
+    explicit ComWrapper(Iface* real) : _real(real) {
+        if (_real) _real->AddRef();
+    }
+    ~ComWrapper() override {
+        if (_real) _real->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        HRESULT hr = ComObject<Iface>::QueryInterface(riid, ppv);
+        if (SUCCEEDED(hr) || !DelegateQI || !ppv) return hr;
+        return _real ? _real->QueryInterface(riid, ppv) : E_NOINTERFACE;
+    }
+
+protected:
+    Iface* _real;
+};
+
+// ==================== Host-side thin COM wrappers ====================
+
+class HostAudioRenderClient final : public ComWrapper<IAudioRenderClient, true> {
+public:
+    using ComWrapper::ComWrapper;
 
     HRESULT STDMETHODCALLTYPE GetBuffer(UINT32 NumFramesRequested, BYTE** ppData) override {
         HRESULT hr = _real->GetBuffer(NumFramesRequested, ppData);
@@ -428,11 +463,7 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE ReleaseBuffer(UINT32 NumFramesWritten, DWORD dwFlags) override {
-        if (!_renderThreadBoosted.exchange(true, std::memory_order_relaxed)) {
-            DWORD taskIdx = 0;
-            AvSetMmThreadCharacteristicsA("Pro Audio", &taskIdx);
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-        }
+        BoostAudioThreadOnce(_renderThreadBoosted);
         if (_lastBuf && NumFramesWritten > 0 && NumFramesWritten <= _lastFrames) {
             MixFromRingBuffer(_lastBuf, NumFramesWritten, &dwFlags);
         }
@@ -454,38 +485,14 @@ public:
     }
 
 private:
-    std::atomic<LONG> _ref;
-    IAudioRenderClient* _real;
     std::atomic<bool> _renderThreadBoosted{false};
     BYTE* _lastBuf = nullptr;
     UINT32 _lastFrames = 0;
 };
 
-class HostAudioClient final : public IAudioClient {
+class HostAudioClient final : public ComWrapper<IAudioClient> {
 public:
-    explicit HostAudioClient(IAudioClient* real) : _ref(1), _real(real) {
-        if (_real) _real->AddRef();
-    }
-    ~HostAudioClient() {
-        if (_real) _real->Release();
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IAudioClient))) {
-            *ppv = static_cast<IAudioClient*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
-    }
+    using ComWrapper::ComWrapper;
 
     HRESULT STDMETHODCALLTYPE Initialize(
         AUDCLNT_SHAREMODE ShareMode,
@@ -496,7 +503,6 @@ public:
         LPCGUID AudioSessionGuid) override
     {
         if (ShareMode == AUDCLNT_SHAREMODE_SHARED) {
-            // Request RAW mode via IAudioClient2 to bypass OEM audio enhancement APOs (Dolby/Realtek/etc.).
             IAudioClient2* ac2 = nullptr;
             if (SUCCEEDED(_real->QueryInterface(__uuidof(IAudioClient2), reinterpret_cast<void**>(&ac2))) && ac2) {
                 AudioClientProperties props{};
@@ -531,7 +537,7 @@ public:
             _real->GetDevicePeriod(&defP, &minP);
 
             REFERENCE_TIME effPeriod = hnsPeriodicity > 0 ? hnsPeriodicity : (ShareMode == AUDCLNT_SHAREMODE_EXCLUSIVE ? (hnsBufferDuration > 0 ? hnsBufferDuration : minP) : defP);
-            if (effPeriod <= 0) effPeriod = 100000; // 10ms fallback
+            if (effPeriod <= 0) effPeriod = 100000;
 
             uint32_t pFrames = static_cast<uint32_t>((static_cast<uint64_t>(effPeriod) * pFormat->nSamplesPerSec + 5000000ULL) / 10000000ULL);
             if (pFrames == 0) pFrames = bufFrames > 0 ? bufFrames : 480;
@@ -582,36 +588,11 @@ public:
         }
         return hr;
     }
-
-private:
-    std::atomic<LONG> _ref;
-    IAudioClient* _real;
 };
 
-class HostDevice final : public IMMDevice {
+class HostDevice final : public ComWrapper<IMMDevice, true> {
 public:
-    explicit HostDevice(IMMDevice* real) : _ref(1), _real(real) {
-        if (_real) _real->AddRef();
-    }
-    ~HostDevice() {
-        if (_real) _real->Release();
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IMMDevice))) {
-            *ppv = static_cast<IMMDevice*>(this);
-            AddRef();
-            return S_OK;
-        }
-        return _real ? _real->QueryInterface(riid, ppv) : E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
-    }
+    using ComWrapper::ComWrapper;
 
     HRESULT STDMETHODCALLTYPE Activate(REFIID iid, DWORD dwClsCtx, PROPVARIANT* pActivationParams, void** ppInterface) override {
         if (!ppInterface) return E_POINTER;
@@ -629,37 +610,12 @@ public:
     }
     HRESULT STDMETHODCALLTYPE GetId(LPWSTR* ppstrId) override { return _real->GetId(ppstrId); }
     HRESULT STDMETHODCALLTYPE GetState(DWORD* pdwState) override { return _real->GetState(pdwState); }
-
-private:
-    std::atomic<LONG> _ref;
-    IMMDevice* _real;
 };
 
-class HostDeviceCollection final : public IMMDeviceCollection {
+class HostDeviceCollection final : public ComWrapper<IMMDeviceCollection> {
 public:
-    explicit HostDeviceCollection(IMMDeviceCollection* real) : _ref(1), _real(real) {
-        if (_real) _real->AddRef();
-    }
-    ~HostDeviceCollection() {
-        if (_real) _real->Release();
-    }
+    using ComWrapper::ComWrapper;
 
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IMMDeviceCollection))) {
-            *ppv = static_cast<IMMDeviceCollection*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
-    }
     HRESULT STDMETHODCALLTYPE GetCount(UINT* pcDevices) override { return _real->GetCount(pcDevices); }
     HRESULT STDMETHODCALLTYPE Item(UINT nDevice, IMMDevice** ppDevice) override {
         if (!ppDevice) return E_POINTER;
@@ -671,36 +627,11 @@ public:
         }
         return hr;
     }
-
-private:
-    std::atomic<LONG> _ref;
-    IMMDeviceCollection* _real;
 };
 
-class HostDeviceEnumerator final : public IMMDeviceEnumerator {
+class HostDeviceEnumerator final : public ComWrapper<IMMDeviceEnumerator, true> {
 public:
-    explicit HostDeviceEnumerator(IMMDeviceEnumerator* real) : _ref(1), _real(real) {
-        if (_real) _real->AddRef();
-    }
-    ~HostDeviceEnumerator() {
-        if (_real) _real->Release();
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IMMDeviceEnumerator))) {
-            *ppv = static_cast<IMMDeviceEnumerator*>(this);
-            AddRef();
-            return S_OK;
-        }
-        return _real ? _real->QueryInterface(riid, ppv) : E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
-    }
+    using ComWrapper::ComWrapper;
 
     HRESULT STDMETHODCALLTYPE EnumAudioEndpoints(EDataFlow dataFlow, DWORD dwStateMask, IMMDeviceCollection** ppDevices) override {
         if (!ppDevices) return E_POINTER;
@@ -738,37 +669,16 @@ public:
     HRESULT STDMETHODCALLTYPE UnregisterEndpointNotificationCallback(IMMNotificationClient* pClient) override {
         return _real->UnregisterEndpointNotificationCallback(pClient);
     }
-
-private:
-    std::atomic<LONG> _ref;
-    IMMDeviceEnumerator* _real;
 };
 
 // ==================== Sidecar-side virtual WASAPI COM objects ====================
 
 class VirtualAudioClient;
 
-class VirtualAudioClock final : public IAudioClock {
+class VirtualAudioClock final : public ComObject<IAudioClock> {
 public:
     VirtualAudioClock(VirtualAudioClient* owner, uint64_t freq);
-    ~VirtualAudioClock();
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IAudioClock))) {
-            *ppv = static_cast<IAudioClock*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
-    }
+    ~VirtualAudioClock() override;
 
     HRESULT STDMETHODCALLTYPE GetFrequency(UINT64* pu64Frequency) override {
         if (!pu64Frequency) return E_POINTER;
@@ -783,66 +693,28 @@ public:
     }
 
 private:
-    std::atomic<LONG> _ref;
     VirtualAudioClient* _owner;
     uint64_t _freq;
 };
 
-class VirtualSimpleAudioVolume final : public ISimpleAudioVolume {
+class VirtualSimpleAudioVolume final : public ComObject<ISimpleAudioVolume> {
 public:
-    VirtualSimpleAudioVolume() : _ref(1), _vol(1.0f), _mute(FALSE) {}
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(ISimpleAudioVolume))) {
-            *ppv = static_cast<ISimpleAudioVolume*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
-    }
     HRESULT STDMETHODCALLTYPE SetMasterVolume(float fLevel, LPCGUID) override { _vol = fLevel; return S_OK; }
     HRESULT STDMETHODCALLTYPE GetMasterVolume(float* pfLevel) override { if (!pfLevel) return E_POINTER; *pfLevel = _vol; return S_OK; }
     HRESULT STDMETHODCALLTYPE SetMute(const BOOL bMute, LPCGUID) override { _mute = bMute; return S_OK; }
     HRESULT STDMETHODCALLTYPE GetMute(BOOL* pbMute) override { if (!pbMute) return E_POINTER; *pbMute = _mute; return S_OK; }
 
 private:
-    std::atomic<LONG> _ref;
-    float _vol;
-    BOOL _mute;
+    float _vol = 1.0f;
+    BOOL _mute = FALSE;
 };
 
-class VirtualAudioClient final : public IAudioClient {
+class VirtualAudioClient final : public ComObject<IAudioClient> {
 public:
-    VirtualAudioClient() : _ref(1) {}
-    ~VirtualAudioClient() {
+    ~VirtualAudioClient() override {
         StopClockThread();
         delete[] _staging;
         _staging = nullptr;
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IAudioClient))) {
-            *ppv = static_cast<IAudioClient*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
     }
 
     HRESULT STDMETHODCALLTYPE Initialize(
@@ -867,8 +739,8 @@ public:
         if (g_shm && g_shm->hostReady.load(std::memory_order_acquire) != 0 && g_shm->hostPeriodFrames > 0) {
             _periodHns = g_shm->hostPeriodHns;
             _periodFrames = g_shm->hostPeriodFrames;
-            // Give Timer-Driven virtual buffer enough headroom (>= 32ms @ 48kHz) so even a brief OS scheduling
-            // hiccup never clips a single frame; actual 2P latency is governed solely by MixFromRingBuffer's targetLead.
+            // Give Timer-Driven virtual buffer enough headroom (>= 33ms @ 48kHz) so brief OS scheduling
+            // hiccups never clip a single frame; actual 2P latency is governed solely by targetLead.
             const uint32_t minTimerBuf = std::max<uint32_t>(_sampleRate / 30u, _periodFrames * 2u);
             _bufferFrames = _eventDriven
                 ? (ShareMode == AUDCLNT_SHAREMODE_EXCLUSIVE
@@ -940,7 +812,6 @@ public:
             *ppClosestMatch = copy;
             return S_FALSE;
         }
-        // In Exclusive mode accept any valid PCM/Float format at 48kHz (Host mixer converts if different).
         if (DetectEncoding(pFormat) != kEncUnknown && pFormat->nSamplesPerSec == target->nSamplesPerSec)
             return S_OK;
         return AUDCLNT_E_UNSUPPORTED_FORMAT;
@@ -1001,9 +872,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE GetService(REFIID riid, void** ppv) override;
 
-    uint64_t GetPlayedBytesNow() {
-        return GetElapsedFrames() * _blockAlign;
-    }
+    uint64_t GetPlayedBytesNow() { return GetElapsedFrames() * _blockAlign; }
 
     HRESULT RenderGetBuffer(UINT32 numFrames, BYTE** ppData) {
         if (!ppData) return E_POINTER;
@@ -1015,11 +884,7 @@ public:
 
     HRESULT RenderReleaseBuffer(UINT32 numFrames, DWORD flags) {
         if (!_initialized) return AUDCLNT_E_NOT_INITIALIZED;
-        if (!_renderThreadBoosted.exchange(true, std::memory_order_relaxed)) {
-            DWORD taskIdx = 0;
-            AvSetMmThreadCharacteristicsA("Pro Audio", &taskIdx);
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-        }
+        BoostAudioThreadOnce(_renderThreadBoosted);
         if (numFrames > 0) {
             bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
             WriteToRingBuffer(_staging, numFrames, silent);
@@ -1047,17 +912,17 @@ private:
 
     uint64_t GetElapsedFrames() {
         if (!_hasClockBase) return _pausedElapsed;
-        uint64_t elapsed = _pausedElapsed;
         if (_useHostClock && g_shm) {
             uint64_t h = g_shm->hostFrameClock.load(std::memory_order_acquire);
-            elapsed = (h >= _baseHostClock) ? (h - _baseHostClock) : 0;
-        } else if (_qpcFreq.QuadPart > 0) {
+            return (h >= _baseHostClock) ? (h - _baseHostClock) : 0;
+        }
+        if (_qpcFreq.QuadPart > 0) {
             LARGE_INTEGER now{};
             QueryPerformanceCounter(&now);
             double sec = static_cast<double>(now.QuadPart - _baseQpc.QuadPart) / static_cast<double>(_qpcFreq.QuadPart);
-            elapsed = _pausedElapsed + static_cast<uint64_t>(sec > 0.0 ? sec * static_cast<double>(_sampleRate) : 0.0);
+            return _pausedElapsed + static_cast<uint64_t>(sec > 0.0 ? sec * static_cast<double>(_sampleRate) : 0.0);
         }
-        return elapsed;
+        return _pausedElapsed;
     }
 
     UINT32 ComputeCurrentPadding() {
@@ -1068,16 +933,13 @@ private:
         uint64_t elapsed = GetElapsedFrames();
         uint64_t written = _writtenFrames.load(std::memory_order_acquire);
         if (elapsed >= written) {
-            // Only drop deficit if Sidecar stalled severely (> 100ms, e.g. scene load freeze).
-            // For small momentary lags, keep _writtenFrames intact and report padding=0 so CRI catches up lossless.
             const uint64_t maxCatchup = static_cast<uint64_t>(_sampleRate) / 10ULL; // 100ms
             if (elapsed - written > maxCatchup) {
                 _writtenFrames.store(elapsed, std::memory_order_release);
             }
             return 0;
         }
-        uint64_t queued = written - elapsed;
-        return static_cast<UINT32>(std::min<uint64_t>(queued, _bufferFrames));
+        return static_cast<UINT32>(std::min<uint64_t>(written - elapsed, _bufferFrames));
     }
 
     const WAVEFORMATEX* GetTargetFormat(WAVEFORMATEXTENSIBLE* fallback) const {
@@ -1104,17 +966,13 @@ private:
         auto* self = static_cast<VirtualAudioClient*>(param);
         DWORD taskIdx = 0;
         HANDLE avrt = AvSetMmThreadCharacteristicsA("Pro Audio", &taskIdx);
-
         if (self->_criEvent) SetEvent(self->_criEvent);
 
         const DWORD fallbackMs = std::max<DWORD>(4, static_cast<DWORD>((self->_periodHns + 9999) / 10000));
         uint64_t lastSignaledElapsed = self->GetElapsedFrames();
         while (self->_running.load(std::memory_order_acquire)) {
-            if (g_tickEvent) {
-                WaitForSingleObject(g_tickEvent, fallbackMs + 4);
-            } else {
-                Sleep(fallbackMs);
-            }
+            if (g_tickEvent) WaitForSingleObject(g_tickEvent, fallbackMs + 4);
+            else Sleep(fallbackMs);
             if (!self->_running.load(std::memory_order_acquire)) break;
 
             uint64_t elapsed = self->GetElapsedFrames();
@@ -1133,7 +991,6 @@ private:
         return 0;
     }
 
-    std::atomic<LONG> _ref;
     bool _initialized = false;
     AUDCLNT_SHAREMODE _shareMode = AUDCLNT_SHAREMODE_SHARED;
     bool _eventDriven = false;
@@ -1158,30 +1015,13 @@ private:
     LARGE_INTEGER _baseQpc{};
 };
 
-class VirtualAudioRenderClient final : public IAudioRenderClient {
+class VirtualAudioRenderClient final : public ComObject<IAudioRenderClient> {
 public:
-    explicit VirtualAudioRenderClient(VirtualAudioClient* owner) : _ref(1), _owner(owner) {
+    explicit VirtualAudioRenderClient(VirtualAudioClient* owner) : _owner(owner) {
         if (_owner) _owner->AddRef();
     }
-    ~VirtualAudioRenderClient() {
+    ~VirtualAudioRenderClient() override {
         if (_owner) _owner->Release();
-    }
-
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IAudioRenderClient))) {
-            *ppv = static_cast<IAudioRenderClient*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
     }
 
     HRESULT STDMETHODCALLTYPE GetBuffer(UINT32 NumFramesRequested, BYTE** ppData) override {
@@ -1192,12 +1032,11 @@ public:
     }
 
 private:
-    std::atomic<LONG> _ref;
     VirtualAudioClient* _owner;
 };
 
 VirtualAudioClock::VirtualAudioClock(VirtualAudioClient* owner, uint64_t freq)
-    : _ref(1), _owner(owner), _freq(freq) {
+    : _owner(owner), _freq(freq) {
     if (_owner) _owner->AddRef();
 }
 
@@ -1238,25 +1077,8 @@ HRESULT STDMETHODCALLTYPE VirtualAudioClient::GetService(REFIID riid, void** ppv
     return E_NOINTERFACE;
 }
 
-class VirtualPropertyStore final : public IPropertyStore {
+class VirtualPropertyStore final : public ComObject<IPropertyStore> {
 public:
-    VirtualPropertyStore() : _ref(1) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IPropertyStore))) {
-            *ppv = static_cast<IPropertyStore*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
-    }
     HRESULT STDMETHODCALLTYPE GetCount(DWORD* cProps) override {
         if (!cProps) return E_POINTER;
         *cProps = 1;
@@ -1293,31 +1115,10 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetValue(REFPROPERTYKEY, REFPROPVARIANT) override { return E_ACCESSDENIED; }
     HRESULT STDMETHODCALLTYPE Commit() override { return E_ACCESSDENIED; }
-
-private:
-    std::atomic<LONG> _ref;
 };
 
-class VirtualDevice final : public IMMDevice {
+class VirtualDevice final : public ComObject<IMMDevice> {
 public:
-    VirtualDevice() : _ref(1) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IMMDevice))) {
-            *ppv = static_cast<IMMDevice*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
-    }
-
     HRESULT STDMETHODCALLTYPE Activate(REFIID iid, DWORD, PROPVARIANT*, void** ppInterface) override {
         if (!ppInterface) return E_POINTER;
         if (IsEqualIID(iid, __uuidof(IAudioClient))) {
@@ -1346,30 +1147,10 @@ public:
         *pdwState = DEVICE_STATE_ACTIVE;
         return S_OK;
     }
-
-private:
-    std::atomic<LONG> _ref;
 };
 
-class VirtualDeviceCollection final : public IMMDeviceCollection {
+class VirtualDeviceCollection final : public ComObject<IMMDeviceCollection> {
 public:
-    VirtualDeviceCollection() : _ref(1) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IMMDeviceCollection))) {
-            *ppv = static_cast<IMMDeviceCollection*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
-    }
     HRESULT STDMETHODCALLTYPE GetCount(UINT* pcDevices) override {
         if (!pcDevices) return E_POINTER;
         *pcDevices = 1;
@@ -1381,31 +1162,10 @@ public:
         *ppDevice = static_cast<IMMDevice*>(new VirtualDevice());
         return S_OK;
     }
-
-private:
-    std::atomic<LONG> _ref;
 };
 
-class VirtualDeviceEnumerator final : public IMMDeviceEnumerator {
+class VirtualDeviceEnumerator final : public ComObject<IMMDeviceEnumerator> {
 public:
-    VirtualDeviceEnumerator() : _ref(1) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IMMDeviceEnumerator))) {
-            *ppv = static_cast<IMMDeviceEnumerator*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(_ref.fetch_add(1) + 1); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        ULONG r = static_cast<ULONG>(_ref.fetch_sub(1) - 1);
-        if (r == 0) delete this;
-        return r;
-    }
-
     HRESULT STDMETHODCALLTYPE EnumAudioEndpoints(EDataFlow dataFlow, DWORD, IMMDeviceCollection** ppDevices) override {
         if (!ppDevices) return E_POINTER;
         if (dataFlow == eCapture) {
@@ -1428,9 +1188,6 @@ public:
     }
     HRESULT STDMETHODCALLTYPE RegisterEndpointNotificationCallback(IMMNotificationClient*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE UnregisterEndpointNotificationCallback(IMMNotificationClient*) override { return S_OK; }
-
-private:
-    std::atomic<LONG> _ref;
 };
 
 // ==================== IAT Hook on cri_ware_unity.dll!ole32.CoCreateInstance ====================
@@ -1464,8 +1221,7 @@ static bool PatchModuleIat(HMODULE mod, const char* targetDll, const char* targe
 
     const auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
     for (; desc->Name != 0; ++desc) {
-        const char* dllName = reinterpret_cast<const char*>(base + desc->Name);
-        if (_stricmp(dllName, targetDll) != 0) continue;
+        if (_stricmp(reinterpret_cast<const char*>(base + desc->Name), targetDll) != 0) continue;
 
         auto* origThunk = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + (desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk));
         auto* iatThunk = reinterpret_cast<IMAGE_THUNK_DATA*>(base + desc->FirstThunk);
@@ -1511,12 +1267,14 @@ __declspec(dllexport) int __cdecl AudioBridge_Init(int isHost, int port) {
         if (!g_shmHandle)
             g_shmHandle = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(SharedAudioHeader), shmName);
     }
-    if (!g_shmHandle) return -1;
+    if (!g_shmHandle) {
+        CleanupInitFailure();
+        return -1;
+    }
 
     g_shm = static_cast<SharedAudioHeader*>(MapViewOfFile(g_shmHandle, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedAudioHeader)));
     if (!g_shm) {
-        CloseHandle(g_shmHandle);
-        g_shmHandle = nullptr;
+        CleanupInitFailure();
         return -2;
     }
 
@@ -1524,17 +1282,23 @@ __declspec(dllexport) int __cdecl AudioBridge_Init(int isHost, int port) {
         std::memset(g_shm, 0, sizeof(SharedAudioHeader));
         g_shm->magic = kShmMagic;
         g_shm->version = kShmVersion;
+        g_mixObservedEpoch = 0;
+        g_mixPrimed = false;
     }
 
     g_tickEvent = CreateEventW(nullptr, FALSE, FALSE, evtName);
 
     HMODULE criMod = GetModuleHandleW(L"cri_ware_unity.dll");
     if (!criMod) criMod = LoadLibraryW(L"Sinmai_Data\\Plugins\\cri_ware_unity.dll");
-    if (!criMod) return -3;
+    if (!criMod) {
+        CleanupInitFailure();
+        return -3;
+    }
 
     void* orig = nullptr;
     void** slot = nullptr;
     if (!PatchModuleIat(criMod, "ole32.dll", "CoCreateInstance", reinterpret_cast<void*>(&HookedCoCreateInstance), &orig, &slot)) {
+        CleanupInitFailure();
         return -4;
     }
     g_origCoCreateInstance = reinterpret_cast<CoCreateInstanceFn>(orig);
@@ -1547,14 +1311,10 @@ __declspec(dllexport) int __cdecl AudioBridge_Init(int isHost, int port) {
 __declspec(dllexport) void __cdecl AudioBridge_SetMixEnabled(int enabled) {
     if (!g_shm) return;
     if (enabled != 0) {
-        // Flush stale standby frames and require a small prime cushion before starting to mix.
-        g_shm->mixPrimed.store(0u, std::memory_order_relaxed);
-        uint64_t w = g_shm->writeFrame.load(std::memory_order_acquire);
-        g_shm->readFrame.store(w, std::memory_order_release);
+        g_shm->mixEpoch.fetch_add(1u, std::memory_order_release);
         g_shm->mixEnabled.store(1u, std::memory_order_release);
     } else {
         g_shm->mixEnabled.store(0u, std::memory_order_release);
-        g_shm->mixPrimed.store(0u, std::memory_order_relaxed);
     }
 }
 
@@ -1606,22 +1366,12 @@ __declspec(dllexport) void __cdecl AudioBridge_Shutdown() {
         }
         g_iatSlot = nullptr;
     }
-    if (g_tickEvent) {
-        CloseHandle(g_tickEvent);
-        g_tickEvent = nullptr;
-    }
-    if (g_shm) {
-        UnmapViewOfFile(g_shm);
-        g_shm = nullptr;
-    }
-    if (g_shmHandle) {
-        CloseHandle(g_shmHandle);
-        g_shmHandle = nullptr;
-    }
     if (g_timerPeriodRaised) {
         timeEndPeriod(1);
         g_timerPeriodRaised = false;
     }
+    // Intentionally keep g_shm / g_tickEvent mapped until OS process teardown because CRI's native
+    // audio thread can still be executing ReleaseBuffer() during OnApplicationQuit().
     g_hookInstalled = false;
     g_initialized = false;
 }

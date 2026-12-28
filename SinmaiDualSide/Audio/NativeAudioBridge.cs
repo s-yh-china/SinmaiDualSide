@@ -67,6 +67,7 @@ internal static class NativeAudioBridge
     private static GetStatusFn _getStatus;
     private static ShutdownFn _shutdown;
     private static bool _active;
+    private static bool _mixEnabled;
 
     internal static bool IsActive => _active;
 
@@ -122,7 +123,8 @@ internal static class NativeAudioBridge
 
     internal static void SetMixEnabled(bool enabled)
     {
-        if (!_active || _setMixEnabled == null) return;
+        if (!_active || _setMixEnabled == null || _mixEnabled == enabled) return;
+        _mixEnabled = enabled;
         try
         {
             if (!enabled) LogStatus("mixEnd");
@@ -131,9 +133,25 @@ internal static class NativeAudioBridge
         catch { /* ignore */ }
     }
 
+    internal static bool TryGetCounters(out ulong underruns, out ulong overruns)
+    {
+        underruns = overruns = 0;
+        if (!_active || _getStatus == null) return false;
+        try
+        {
+            if (_getStatus(out var st) == 0) return false;
+            underruns = st.MixUnderruns;
+            overruns = st.MixOverruns;
+            return true;
+        }
+        catch { return false; }
+    }
+
     internal static void Shutdown()
     {
         if (_shutdown == null) return;
+        _active = false;
+        _mixEnabled = false;
         try { _shutdown(); }
         catch { /* ignore */ }
     }
@@ -143,9 +161,12 @@ internal static class NativeAudioBridge
         if (_init == null) return;
         var rc = _init(SidecarRole.IsSidecar ? 0 : 1, SidecarRole.Port);
         if (rc == 1)
+        {
             Log($"NativeAudioBridge armed (role={(SidecarRole.IsSidecar ? "Sidecar/Virtual" : "Host/Exclusive")}, port={SidecarRole.Port})");
-        else
-            Warn($"NativeAudioBridge_Init failed (rc={rc})");
+            return;
+        }
+        _active = false;
+        Warn($"NativeAudioBridge_Init failed (rc={rc})");
     }
 
     private static void AfterGameMainAwake() => LogStatus("awake");

@@ -6,6 +6,7 @@ using Manager;
 using MelonLoader;
 using Monitor;
 using Process;
+using SinmaiDualSide.Audio;
 using SinmaiDualSide.Core;
 using SinmaiDualSide.Sidecar;
 using UnityEngine;
@@ -20,6 +21,8 @@ internal static class GameDiagnostics
     private sealed class SongHitches
     {
         internal int Frames, Over25, Over50, Over100;
+        internal bool HasAudioCounters;
+        internal ulong StartAudioUnder, StartAudioOver;
         internal readonly string[] At = new string[8];
         internal readonly float[] Ms = new float[8];
     }
@@ -63,7 +66,13 @@ internal static class GameDiagnostics
             if (Playing[side] != null) FlushSong(side);
             return;
         }
-        if (Playing[side] == null) { Playing[side] = new SongHitches(); return; }
+        if (Playing[side] == null)
+        {
+            var s = new SongHitches();
+            s.HasAudioCounters = NativeAudioBridge.TryGetCounters(out s.StartAudioUnder, out s.StartAudioOver);
+            Playing[side] = s;
+            return;
+        }
         var song = Playing[side];
         song.Frames++;
         if (ms <= 25f) return;
@@ -88,7 +97,14 @@ internal static class GameDiagnostics
         Array.Sort(song.Ms, song.At);
         var worst = new List<string>();
         for (var i = song.Ms.Length - 1; i >= 0 && song.Ms[i] > 0; i--) worst.Add($"{song.Ms[i]:0}ms({song.At[i]})");
-        var line = $"[DualSide] {side + 1}P song: frames={song.Frames} over25={song.Over25} over50={song.Over50} over100={song.Over100} worst={string.Join(" ", [.. worst])}";
+        var audioSuffix = string.Empty;
+        if (song.HasAudioCounters && NativeAudioBridge.TryGetCounters(out var endUnder, out var endOver))
+        {
+            var dUnder = endUnder >= song.StartAudioUnder ? endUnder - song.StartAudioUnder : 0;
+            var dOver = endOver >= song.StartAudioOver ? endOver - song.StartAudioOver : 0;
+            if (dUnder > 0 || dOver > 0) audioSuffix = $" audioUnder={dUnder} audioOver={dOver}";
+        }
+        var line = $"[DualSide] {side + 1}P song: frames={song.Frames} over25={song.Over25} over50={song.Over50} over100={song.Over100} worst={string.Join(" ", [.. worst])}{audioSuffix}";
         if (SidecarRole.IsSidecar) SidecarRole.Log(line);
         else MelonLogger.Msg(line);
     }
