@@ -110,7 +110,7 @@ internal static class SideChoice
         var select = Select(boxA);
         var here = _sameCredit && select != null && Choosing(select, 0);
         var offer = ResolveSplitOffer(here, peer, out var even);
-        Show(0, select, offer, suppressBottomUi: _sameCredit && IsSelectPage(select, 0));
+        Show(0, select, offer, suppressBottomUi: _sameCredit && IsSelectPage(select, 0), allowClock: true);
 
         if (!here || _curtain != null || !Touched(0)) return;
         SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, 0);
@@ -144,7 +144,7 @@ internal static class SideChoice
         var select = Select(boxB);
         var here = select != null && Choosing(select, 1);
         var offer = ResolveSplitOffer(here, peer, out var even);
-        Show(1, select, offer, suppressBottomUi: IsSelectPage(select, 1));
+        Show(1, select, offer, suppressBottomUi: IsSelectPage(select, 1), allowClock: true);
 
         if (!here || _curtain != null || !Touched(1)) return;
         SoundManager.PlaySE(even ? Cue.SE_SYS_FIX : Cue.SE_ENTRY_AIME_ERROR, 1);
@@ -165,11 +165,12 @@ internal static class SideChoice
     private static void Together(ProcessDataContainer box)
     {
         var select = Select(box);
-        var eligible = DualProcessHost.IsSidecarReady && select != null && select.IsEntry(0) && select.IsEntry(1)
+        var bothEntered = select != null && select.IsEntry(0) && select.IsEntry(1);
+        var eligible = DualProcessHost.IsSidecarReady && bothEntered
             && !GameManager.IsCourseMode && !GameManager.IsEventMode && !GameManager.IsTutorial && !select.IsConnectionFolder();
         var offer = eligible && Choosing(select, 0) && Choosing(select, 1);
         for (var player = 0; player < 2; player++)
-            Show(player, select, offer ? Offer.Apart : Offer.None, suppressBottomUi: eligible && IsSelectPage(select, player));
+            Show(player, select, offer ? Offer.Apart : Offer.None, suppressBottomUi: eligible && IsSelectPage(select, player), allowClock: bothEntered);
         if (!offer || !(Touched(0) || Touched(1))) return;
         for (var player = 0; player < 2; player++) SoundManager.PlaySE(Cue.SE_SYS_FIX, player);
         Behind(Leave(select, box, true), curtain =>
@@ -274,19 +275,19 @@ internal static class SideChoice
 
     private static readonly Dictionary<Offer, Sprite> Faces = new();
 
-    private static void Show(int player, MusicSelectProcess select, Offer offer, bool suppressBottomUi)
+    private static void Show(int player, MusicSelectProcess select, Offer offer, bool suppressBottomUi, bool allowClock)
     {
         var monitor = select?.MonitorArray[player];
         var plate = Plates[player];
         if (monitor == null) { plate?.Hide(); return; }
-        var freedom = GameManager.IsFreedomMode && GameManager.IsFreedomCountDown && GameManager.GetFreedomModeMSec() > 0;
+        var freedom = allowClock && GameManager.IsFreedomMode && GameManager.IsFreedomCountDown && GameManager.GetFreedomModeMSec() > 0;
         if (plate == null || plate.Monitor != monitor)
         {
             if (offer == Offer.None && !freedom && !suppressBottomUi) return;
             plate = Plates[player] = new Plate(monitor);
         }
         plate.SetSuppressBottomUi(suppressBottomUi);
-        plate.Show(offer);
+        plate.Show(offer, allowClock);
     }
 
     private static Sprite Face(Offer offer)
@@ -384,9 +385,9 @@ internal static class SideChoice
             if (_root) _root.SetActive(false);
         }
 
-        internal void Show(Offer offer)
+        internal void Show(Offer offer, bool allowClock)
         {
-            var runs = GameManager.IsFreedomMode && GameManager.IsFreedomCountDown;
+            var runs = allowClock && GameManager.IsFreedomMode && GameManager.IsFreedomCountDown;
             var left = runs ? GameManager.GetFreedomModeMSec() : 0;
             var showClock = left > 0;
             var showPlate = offer != Offer.None;

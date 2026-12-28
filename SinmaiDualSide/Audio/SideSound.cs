@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
+using DB;
 using HarmonyLib;
 using MAI2.Util;
 using Manager;
@@ -65,8 +66,18 @@ internal static class SideSound
             {
                 var headphone = (float[])AccessTools.Field(typeof(SoundCtrl), "_headPhoneVolume")?.GetValue(ctrl);
                 setTarget?.Invoke(musicObj, [Enum.Parse(targetEnum, "All")]);
-                ctrl.SetAisac(Music, SpeakerRight, _master);
-                ctrl.SetAisac(Music, HeadphoneRight, headphone is { Length: > 1 } ? headphone[1] : 1f);
+                foreach (DictionaryEntry de in players)
+                {
+                    var id = (int)de.Key;
+                    if (id == 5) ctrl.SetAisac(id, SpeakerRight, 1f);
+                    else if (id is <= 3 or 6 or >= 42) ctrl.SetAisac(id, SpeakerRight, _master);
+                }
+
+                var user2P = Singleton<UserDataManager>.Instance?.GetUserData(1);
+                var vol2P = user2P is { IsEntry: true }
+                    ? user2P.Option.HeadPhoneVolume.GetValue()
+                    : headphone is { Length: > 1 } ? headphone[1] : 0f;
+                ctrl.SetHeadPhoneVolume(1, vol2P);
                 return;
             }
 
@@ -82,6 +93,10 @@ internal static class SideSound
                 ctrl.SetAisac(id, mutedSpeaker, 0f);
                 ctrl.SetAisac(id, mutedHeadphone, 0f);
             }
+
+            var ownedUser = Singleton<UserDataManager>.Instance?.GetUserData(OwnedSeat);
+            if (ownedUser is { IsEntry: true })
+                ctrl.SetHeadPhoneVolume(OwnedSeat, ownedUser.Option.HeadPhoneVolume.GetValue());
         }
         catch (Exception ex)
         {
