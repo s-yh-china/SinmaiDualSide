@@ -92,9 +92,10 @@ internal static class EntrySplitGuard
         var am = SingletonStateMachine<AmManager, AmManager.EState>.Instance;
         var credit = am?.Credit;
         var reader = am?.AimeReader;
+        var aimeTrigger = reader != null && reader.AnyRead() && (SidecarRole.IsSidecar || !SidecarServiceProxy.HostOwnsProxyAime);
         __result = credit != null && credit.IsGameCostEnough() && InputManager.IsButtonDown(seat)
             || credit != null && credit.IsAddCoinNow()
-            || reader != null && reader.AnyRead()
+            || aimeTrigger
             || selectBtn;
         return false;
     }

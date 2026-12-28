@@ -224,7 +224,8 @@ internal static class DualProcessHost
         }
 
         SidecarWindow.UpdateSchedulingPriority(GameHandles.IsInSong(0), PeerState?.InSong ?? false);
-        SidecarServiceProxy.HostTick(_boxA, _link);
+        var peerInEntry = PeerState != null && (DualSidePhase)PeerState.Phase == DualSidePhase.Entry;
+        SidecarServiceProxy.HostTick(_boxA, _link, peerInEntry);
 
         if (_pendingSideEndedRestore && !GameHandles.IsInSong(0))
         {
@@ -315,7 +316,7 @@ internal static class DualProcessHost
                     break;
 
                 case IpcMsgType.AimeControl:
-                    SidecarServiceProxy.HostHandleAimeControl(pkt.Payload, _boxA, _link);
+                    SidecarServiceProxy.HostHandleAimeControl(pkt.Payload, _boxA, _link, PeerState != null && (DualSidePhase)PeerState.Phase == DualSidePhase.Entry);
                     break;
 
                 case IpcMsgType.CreditPayRequest:

@@ -23,11 +23,20 @@ internal static class SidecarServiceProxy
     private static readonly FieldInfo AimeIdValueField = AccessTools.Field(typeof(AimeId), "<Value>k__BackingField");
     private static readonly FieldInfo CreditAddCoinNowField = AccessTools.Field(typeof(Manager.Credit), "_addCoinNow");
     private static readonly FieldInfo CreditPrevCreditField = AccessTools.Field(typeof(Manager.Credit), "_prevCredit");
+    private static readonly FieldInfo ReaderEnableFlagField = AccessTools.Field(typeof(AimeReaderManager), "_enableFlag");
+    private static readonly FieldInfo ReaderResultField = AccessTools.Field(typeof(AimeReaderManager), "_result");
+    private static readonly FieldInfo ReaderAimeIdField = AccessTools.Field(typeof(AimeReaderManager), "_aimeId");
+    private static readonly FieldInfo ReaderAuthKeyField = AccessTools.Field(typeof(AimeReaderManager), "_segaIdAuthKey");
+    private static readonly FieldInfo ReaderStateField = AccessTools.Field(typeof(AimeReaderManager), "currentState");
+    private static readonly object ReaderStateIdle = ReaderStateField != null ? Enum.Parse(ReaderStateField.FieldType, "Idle") : null;
+    private static readonly object ReaderStatePolling = ReaderStateField != null ? Enum.Parse(ReaderStateField.FieldType, "Polling") : null;
 
     // ---- Host-side Aime proxy state ----
     private static bool _hostWantSidecarAime;
     private static bool _hostWantDispQr;
     private static bool _hostOwnsProxyAime;
+    internal static bool HostOwnsProxyAime => _hostOwnsProxyAime;
+    private static int _hostAimeGen;
     private static float _nextAimePollAt;
     private static int _lastSentResult = -1;
     private static int _lastSentError = -1;
@@ -41,6 +50,7 @@ internal static class SidecarServiceProxy
 
     // ---- Sidecar-side Aime proxy state ----
     private static readonly object SidecarAimeLock = new();
+    private static int _scAimeGen;
     private static bool _scEnableFlag;
     private static AimeReaderManager.Result _scResult = AimeReaderManager.Result.None;
     private static AimeErrorCategory _scErrorCategory = AimeErrorCategory.None;
@@ -105,20 +115,23 @@ internal static class SidecarServiceProxy
         _hostWantSidecarAime = false;
         _hostWantDispQr = false;
         _hostOwnsProxyAime = false;
+        _hostAimeGen = 0;
         ResetLastSentAime();
     }
 
-    internal static void HostHandleAimeControl(byte[] payload, ProcessDataContainer boxA, SidecarIpcLink link)
+    internal static void HostHandleAimeControl(byte[] payload, ProcessDataContainer boxA, SidecarIpcLink link, bool peerInEntry)
     {
         if (payload == null || payload.Length < 3) return;
         var enable = payload[0] != 0;
         var isDispQr = payload[1] != 0;
         var action = payload[2]; // 0 = EnableRead, 1 = Confirm(true, false), 2 = Confirm(true, true), 3 = Confirm(false, false)
+        var gen = payload.Length >= 7 ? BitConverter.ToInt32(payload, 3) : _hostAimeGen;
 
         if (action == 0)
         {
             _hostWantSidecarAime = enable;
             _hostWantDispQr = isDispQr;
+            _hostAimeGen = gen;
             ResetLastSentAime();
             if (!enable)
             {
@@ -129,17 +142,17 @@ internal static class SidecarServiceProxy
                     catch { /* ignore */ }
                 }
             }
-            else if (!IsHostUsingAime(boxA))
+            else if (!IsHostUsingAime(boxA, peerInEntry))
             {
                 _hostOwnsProxyAime = true;
                 try { SingletonStateMachine<AmManager, AmManager.EState>.Instance?.AimeReader?.EnableRead(true, isDispQr); }
                 catch { /* ignore */ }
             }
-            if (_hostOwnsProxyAime) HostPushAimeStateIfChanged(link, force: true);
+            if (_hostOwnsProxyAime) HostPushAimeStateIfChanged(link, force: true, peerInEntry);
             return;
         }
 
-        if (!_hostOwnsProxyAime || IsHostUsingAime(boxA)) return;
+        if (!_hostOwnsProxyAime || IsHostUsingAime(boxA, peerInEntry)) return;
         var reader = SingletonStateMachine<AmManager, AmManager.EState>.Instance?.AimeReader;
         if (reader == null) return;
         switch (action)
@@ -150,7 +163,7 @@ internal static class SidecarServiceProxy
         }
     }
 
-    internal static void HostTick(ProcessDataContainer boxA, SidecarIpcLink link)
+    internal static void HostTick(ProcessDataContainer boxA, SidecarIpcLink link, bool peerInEntry)
     {
         if (!DualProcessHost.IsSplit || link == null)
         {
@@ -158,13 +171,27 @@ internal static class SidecarServiceProxy
             return;
         }
 
-        var hostBusy = IsHostUsingAime(boxA);
+        var hostBusy = IsHostUsingAime(boxA, peerInEntry);
         if (hostBusy)
         {
-            // Host owns the physical reader while Host is in Advertise/Entry; pause proxying without touching Host's reader.
+            // Host reclaimed the physical reader: notify Sidecar so TryAime never stays deadlocked with locked Entry buttons.
             if (_hostOwnsProxyAime)
             {
+                var wasMidRead = (_lastSentAdvCheck || _lastSentAnyRead) && _lastSentResult == (int)AimeReaderManager.Result.None;
                 _hostOwnsProxyAime = false;
+                SendAimeStatePacket(
+                    link,
+                    _hostAimeGen,
+                    wasMidRead ? (int)AimeReaderManager.Result.Error : (int)AimeReaderManager.Result.None,
+                    wasMidRead ? (int)AimeErrorCategory.Warning : (int)AimeErrorCategory.None,
+                    0u,
+                    string.Empty,
+                    string.Empty,
+                    string.Empty,
+                    adv: wasMidRead,
+                    any: wasMidRead,
+                    poll: false);
+                MelonLogger.Msg($"[DualSide] Host reclaimed Aime reader (wasMidRead={wasMidRead}, gen={_hostAimeGen})");
                 ResetLastSentAime();
             }
             return;
@@ -176,6 +203,7 @@ internal static class SidecarServiceProxy
             ResetLastSentAime();
             try { SingletonStateMachine<AmManager, AmManager.EState>.Instance?.AimeReader?.EnableRead(true, _hostWantDispQr); }
             catch { /* ignore */ }
+            MelonLogger.Msg($"[DualSide] Host resumed Aime reader proxy for Sidecar (gen={_hostAimeGen})");
         }
 
         if (_hostOwnsProxyAime)
@@ -184,7 +212,7 @@ internal static class SidecarServiceProxy
             if (now >= _nextAimePollAt)
             {
                 _nextAimePollAt = now + 0.03f;
-                HostPushAimeStateIfChanged(link, force: false);
+                HostPushAimeStateIfChanged(link, force: false, peerInEntry);
             }
         }
     }
@@ -228,15 +256,18 @@ internal static class SidecarServiceProxy
         link.Send(IpcMsgType.CreditPayResponse, resp);
     }
 
-    private static bool IsHostUsingAime(ProcessDataContainer boxA)
+    private static bool IsHostUsingAime(ProcessDataContainer boxA, bool peerInEntry)
     {
         if (boxA?.processManager == null) return false;
+        var hostAtTitle = false;
         foreach (var ctrl in GameHandles.ProcessList(boxA.processManager))
         {
             if (ctrl.State == ProcessManager.ProcessState.Released) continue;
-            if (ctrl.Process is AdvertiseProcess or EntryProcess) return true;
+            if (ctrl.Process is EntryProcess) return true;
+            if (ctrl.Process is AdvertiseProcess or AdvDemoProcess) hostAtTitle = true;
         }
-        return false;
+        // Let Sidecar finish an active EntryProcess card scan before idle Host Advertise reclaims the reader.
+        return hostAtTitle && !peerInEntry;
     }
 
     private static void ResetLastSentAime()
@@ -252,7 +283,7 @@ internal static class SidecarServiceProxy
         _lastSentPolling = false;
     }
 
-    private static void HostPushAimeStateIfChanged(SidecarIpcLink link, bool force)
+    private static void HostPushAimeStateIfChanged(SidecarIpcLink link, bool force, bool peerInEntry)
     {
         var reader = SingletonStateMachine<AmManager, AmManager.EState>.Instance?.AimeReader;
         if (reader == null) return;
@@ -262,6 +293,11 @@ internal static class SidecarServiceProxy
         var adv = reader.AdvCheck();
         var any = reader.AnyRead();
         var poll = reader.IsPollingState();
+
+        // Native AimeReaderManager leaves AdvCheck()==false on !_unit.HasResult errors, which stalls TryAime.WaitAdvCheck
+        // if Sidecar already transitioned from Advertise to Entry via AnyRead()==true.
+        if (peerInEntry && res == (int)AimeReaderManager.Result.Error && any && !adv)
+            adv = true;
 
         // Skip native AimeId/string P/Invoke getters on idle polling frames when no card has been read.
         uint aimeId = 0;
@@ -289,15 +325,22 @@ internal static class SidecarServiceProxy
         _lastSentAnyRead = any;
         _lastSentPolling = poll;
 
-        using var ms = new MemoryStream(128);
+        SendAimeStatePacket(link, _hostAimeGen, res, err, aimeId, accessCode, offlineId, authKey, adv, any, poll);
+    }
+
+    private static void SendAimeStatePacket(SidecarIpcLink link, int gen, int res, int err, uint aimeId,
+        string accessCode, string offlineId, string authKey, bool adv, bool any, bool poll)
+    {
+        using var ms = new MemoryStream(132);
         using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
         {
+            bw.Write(gen);
             bw.Write(res);
             bw.Write(err);
             bw.Write(aimeId);
-            bw.Write(accessCode);
-            bw.Write(offlineId);
-            bw.Write(authKey);
+            bw.Write(accessCode ?? string.Empty);
+            bw.Write(offlineId ?? string.Empty);
+            bw.Write(authKey ?? string.Empty);
             bw.Write(adv);
             bw.Write(any);
             bw.Write(poll);
@@ -307,10 +350,11 @@ internal static class SidecarServiceProxy
 
     // ==================== Sidecar Side ====================
 
-    internal static void SidecarResetAimeState()
+    internal static int SidecarResetAimeState()
     {
         lock (SidecarAimeLock)
         {
+            var gen = ++_scAimeGen;
             _scEnableFlag = false;
             _scResult = AimeReaderManager.Result.None;
             _scErrorCategory = AimeErrorCategory.None;
@@ -321,6 +365,8 @@ internal static class SidecarServiceProxy
             _scAdvCheck = false;
             _scAnyRead = false;
             _scPolling = false;
+            SyncSidecarReaderFieldsLocked();
+            return gen;
         }
     }
 
@@ -331,6 +377,7 @@ internal static class SidecarServiceProxy
         {
             using var ms = new MemoryStream(payload, false);
             using var br = new BinaryReader(ms, Encoding.UTF8);
+            var gen = br.ReadInt32();
             var res = (AimeReaderManager.Result)br.ReadInt32();
             var err = (AimeErrorCategory)br.ReadInt32();
             var aimeId = br.ReadUInt32();
@@ -341,9 +388,11 @@ internal static class SidecarServiceProxy
             var any = br.ReadBoolean();
             var poll = br.ReadBoolean();
 
+            AimeReaderManager.Result prevRes;
             lock (SidecarAimeLock)
             {
-                if (!_scEnableFlag) return;
+                if (!_scEnableFlag || gen != _scAimeGen) return;
+                prevRes = _scResult;
                 _scResult = res;
                 _scErrorCategory = err;
                 _scAimeId = aimeId;
@@ -353,11 +402,31 @@ internal static class SidecarServiceProxy
                 _scAdvCheck = adv;
                 _scAnyRead = any;
                 _scPolling = poll;
+                SyncSidecarReaderFieldsLocked();
             }
+            if (res != prevRes && res != AimeReaderManager.Result.None)
+                SidecarRole.Log($"AimeState gen={gen} res={res} err={err} adv={adv} any={any} aimeId={aimeId}");
         }
         catch (Exception ex)
         {
             SidecarRole.Warn($"SidecarHandleAimeState decode failed: {ex.Message}");
+        }
+    }
+
+    // Mirror proxy state directly onto AimeReaderManager's private backing fields so leaf methods
+    // (GetResult/EnableFlag/GetAimeId/GetSegaIdAuthKey/IsPollingState) still see fresh values even if Mono JIT inlines them.
+    private static void SyncSidecarReaderFieldsLocked()
+    {
+        var reader = SingletonStateMachine<AmManager, AmManager.EState>.Instance?.AimeReader;
+        if (reader == null) return;
+        ReaderEnableFlagField?.SetValue(reader, _scEnableFlag);
+        ReaderResultField?.SetValue(reader, _scResult);
+        ReaderAimeIdField?.SetValue(reader, MakeAimeId(_scAimeId));
+        ReaderAuthKeyField?.SetValue(reader, _scAuthKey);
+        if (ReaderStateField != null)
+        {
+            var st = _scPolling ? ReaderStatePolling : ReaderStateIdle;
+            if (st != null) ReaderStateField.SetValue(reader, st);
         }
     }
 
@@ -421,8 +490,10 @@ internal static class SidecarServiceProxy
 
     private static bool ScAimeEnableRead(bool flag, bool isDispQR)
     {
+        int gen;
         lock (SidecarAimeLock)
         {
+            gen = ++_scAimeGen;
             _scEnableFlag = flag;
             _scResult = AimeReaderManager.Result.None;
             _scErrorCategory = AimeErrorCategory.None;
@@ -433,15 +504,18 @@ internal static class SidecarServiceProxy
             _scAdvCheck = false;
             _scAnyRead = false;
             _scPolling = false;
+            SyncSidecarReaderFieldsLocked();
         }
-        SidecarSession.SendAimeControl(flag, isDispQR, action: 0);
+        SidecarSession.SendAimeControl(flag, isDispQR, action: 0, gen);
         return false;
     }
 
     private static bool ScAimeConfirm(bool flag, bool isFeliCa)
     {
+        int gen;
+        lock (SidecarAimeLock) gen = _scAimeGen;
         var action = flag ? isFeliCa ? (byte)2 : (byte)1 : (byte)3;
-        SidecarSession.SendAimeControl(true, false, action);
+        SidecarSession.SendAimeControl(true, false, action, gen);
         return false;
     }
 

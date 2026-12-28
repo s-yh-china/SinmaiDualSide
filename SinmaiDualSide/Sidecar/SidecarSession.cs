@@ -161,10 +161,15 @@ internal static class SidecarSession
         }
     }
 
-    internal static void SendAimeControl(bool enable, bool isDispQr, byte action)
+    internal static void SendAimeControl(bool enable, bool isDispQr, byte action, int gen)
     {
         if (_link is not { IsConnected: true }) return;
-        _link.Send(IpcMsgType.AimeControl, [enable ? (byte)1 : (byte)0, isDispQr ? (byte)1 : (byte)0, action]);
+        var buf = new byte[7];
+        buf[0] = enable ? (byte)1 : (byte)0;
+        buf[1] = isDispQr ? (byte)1 : (byte)0;
+        buf[2] = action;
+        Buffer.BlockCopy(BitConverter.GetBytes(gen), 0, buf, 3, 4);
+        _link.Send(IpcMsgType.AimeControl, buf);
     }
 
     internal static bool SendCreditPayRequest(byte[] req)
@@ -352,8 +357,8 @@ internal static class SidecarSession
         _wantTrackSkip = false;
         PeerState = null;
         PublicPeerState = null;
-        SidecarServiceProxy.SidecarResetAimeState();
-        SendAimeControl(false, false, 0);
+        var gen = SidecarServiceProxy.SidecarResetAimeState();
+        SendAimeControl(false, false, 0, gen);
         SoundManager.StopAll();
         ClearActiveProcesses();
         GameHandles.EmptySeat(0);
@@ -361,7 +366,11 @@ internal static class SidecarSession
         SidePhaseTracker.ResetSide(1);
         HideOverlay();
         Application.targetFrameRate = 10;
-        if (wasActive) DualSideApi.RaiseSplitExited(reason);
+        if (wasActive)
+        {
+            SidecarRole.Log($"Session ended -> standby (reason={reason})");
+            DualSideApi.RaiseSplitExited(reason);
+        }
         if (notifyEnded) _link?.Send(IpcMsgType.SideEnded);
         GC.Collect();
     }
