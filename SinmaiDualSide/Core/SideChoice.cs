@@ -35,7 +35,7 @@ internal static class SideChoice
     private static readonly Color32 ClockFillColor = new(20, 48, 96, 225);
     private static readonly Color32 CapsuleEdgeColor = new(255, 255, 255, 238);
 
-    private static readonly Area[] Touch = [Area.D5];
+    private static readonly Area[] Touch = [Area.E5];
 
     private static readonly FieldInfo Extra = Need("_extraSlotFlag"),
         SongSort = Need("_musicSortSetting"), PlayStatus = Need("_playStatusSetting"), Curtains = AccessTools.Field(typeof(FadeProcess), "fadeObject");

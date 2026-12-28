@@ -34,6 +34,7 @@ internal static class BenchRunner
         Drive1P,
         Finish2P,
         Rejoin,
+        SecondPart,
         Done,
     }
 
@@ -66,6 +67,7 @@ internal static class BenchRunner
     private static readonly ulong[] TouchMask = new ulong[2];
     private static int _triggerFrame = -1;
     private static int _releaseFrame = -1;
+    private static float _touchHoldUntil = -1f;
     private static bool _wantSkip2P;
     private static bool _wantSkip1P;
 
@@ -83,6 +85,7 @@ internal static class BenchRunner
     private static int _catAttempts;
     private static bool _waitingScrollDelta;
     private static bool _waitingCatDelta;
+    private static bool _soloHoldChecked;
     private static bool _p2SkipSent;
     private static int _p2PostScrolls;
     private static float _p1PlaySince = -1f;
@@ -104,6 +107,8 @@ internal static class BenchRunner
             prefix: new HarmonyMethod(typeof(BenchRunner), nameof(PumpInput)));
         h.Patch(AccessTools.Method(typeof(InputManager), nameof(InputManager.GetTouchPanelAreaDown), new[] { typeof(int), typeof(Area) }),
             postfix: new HarmonyMethod(typeof(BenchRunner), nameof(TouchDown)));
+        h.Patch(AccessTools.Method(typeof(InputManager), nameof(InputManager.GetTouchPanelAreaPush), new[] { typeof(int), typeof(Area) }),
+            postfix: new HarmonyMethod(typeof(BenchRunner), nameof(TouchPush)));
         h.Patch(AccessTools.Method(typeof(Jvs), "GetRawState"),
             postfix: new HarmonyMethod(typeof(BenchRunner), nameof(JvsRaw)));
         h.Patch(AccessTools.Method(typeof(Jvs), "GetTriggerOn"),
@@ -167,6 +172,7 @@ internal static class BenchRunner
         TriggerButtons.Clear();
         TouchMask[0] = 0;
         TouchMask[1] = 0;
+        _touchHoldUntil = -1f;
         foreach (var b in buttons)
         {
             HeldButtons.Add(b);
@@ -177,7 +183,7 @@ internal static class BenchRunner
         _releaseFrame = nextFrame + Math.Max(1, frames);
     }
 
-    private static void PulseTouch(int player, Area area)
+    private static void PulseTouch(int player, Area area, float holdSeconds = 0f)
     {
         HeldButtons.Clear();
         TriggerButtons.Clear();
@@ -186,12 +192,26 @@ internal static class BenchRunner
         TouchMask[player] = 1UL << (int)area;
         _triggerFrame = Time.frameCount + 1;
         _releaseFrame = _triggerFrame + 4;
+        _touchHoldUntil = holdSeconds > 0f ? Time.unscaledTime + holdSeconds : -1f;
+    }
+
+    private static void HoldTouchBoth(Area area, float holdSeconds)
+    {
+        HeldButtons.Clear();
+        TriggerButtons.Clear();
+        ulong bit = 1UL << (int)area;
+        TouchMask[0] = bit;
+        TouchMask[1] = bit;
+        _triggerFrame = Time.frameCount + 1;
+        _releaseFrame = _triggerFrame + 4;
+        _touchHoldUntil = Time.unscaledTime + holdSeconds;
     }
 
     private static void PumpInput()
     {
         int f = Time.frameCount;
-        if (_releaseFrame >= 0 && f >= _releaseFrame)
+        bool touchStillHeld = _touchHoldUntil > 0f && Time.unscaledTime < _touchHoldUntil;
+        if (_releaseFrame >= 0 && f >= _releaseFrame && !touchStillHeld)
         {
             HeldButtons.Clear();
             TriggerButtons.Clear();
@@ -199,6 +219,7 @@ internal static class BenchRunner
             TouchMask[1] = 0;
             _triggerFrame = -1;
             _releaseFrame = -1;
+            _touchHoldUntil = -1f;
         }
     }
 
@@ -220,6 +241,17 @@ internal static class BenchRunner
     private static void TouchDown(int __0, Area __1, ref bool __result)
     {
         if (__result || __0 is not (0 or 1) || Time.frameCount != _triggerFrame) return;
+        ulong bit = 1UL << (int)__1;
+        if ((TouchMask[__0] & bit) != 0) __result = true;
+    }
+
+    private static void TouchPush(int __0, Area __1, ref bool __result)
+    {
+        if (__result || __0 is not (0 or 1)) return;
+        bool active = _touchHoldUntil > 0f
+            ? Time.unscaledTime < _touchHoldUntil
+            : _triggerFrame >= 0 && Time.frameCount >= _triggerFrame && Time.frameCount < _releaseFrame;
+        if (!active) return;
         ulong bit = 1UL << (int)__1;
         if ((TouchMask[__0] & bit) != 0) __result = true;
     }
@@ -290,6 +322,9 @@ internal static class BenchRunner
                 break;
             case Stage.Rejoin:
                 StepRejoin(now);
+                break;
+            case Stage.SecondPart:
+                StepSecondPart(now);
                 break;
         }
     }
@@ -452,9 +487,17 @@ internal static class BenchRunner
         if (msp != null && IsMusicSelectReady(msp, 0, out var p0) && IsMusicSelectReady(msp, 1, out var p1)
             && (p0 == Page.Music || p0 == Page.Genre) && (p1 == Page.Music || p1 == Page.Genre))
         {
-            MelonLogger.Msg("[Bench] Touching E5 to split");
-            PulseTouch(0, Area.E5);
-            _nextActionAt = now + 1.2f;
+            if (!_soloHoldChecked)
+            {
+                _soloHoldChecked = true;
+                MelonLogger.Msg("[Bench] Holding E5 on 1P only for 0.85s (verifying single-side half-charge does NOT split)");
+                PulseTouch(0, Area.E5, 0.85f);
+                _nextActionAt = now + 1.25f;
+                return;
+            }
+            MelonLogger.Msg("[Bench] Holding E5 on BOTH sides for 1.0s to split");
+            HoldTouchBoth(Area.E5, 1.0f);
+            _nextActionAt = now + 1.8f;
         }
     }
 
@@ -725,7 +768,8 @@ internal static class BenchRunner
                 var u1 = Singleton<UserDataManager>.Instance.GetUserData(1);
                 MelonLogger.Msg($"[Bench] REJOIN VERIFIED! track={GameManager.MusicTrackNumber} 1P={u0?.IsEntry} 2P={u1?.IsEntry}");
                 MelonLogger.Msg($"[Bench] API VERIFIED! ready={_apiReadyFired} splitIn={_apiSplitEnteredCount} splitOut={_apiSplitExitedCount} exitReason={_apiLastExitReason} ownsOk={_apiOwnsOk} echo={_apiEchoVerified} seatRoundTrip={_apiSeatRoundTripVerified}");
-                Finish();
+                SetStage(Stage.SecondPart, now, "verifying second split after rejoin (Sidecar re-entry stability)");
+                _nextActionAt = now + 1.0f;
             }
             return;
         }
@@ -748,10 +792,32 @@ internal static class BenchRunner
             }
             if (p0 == Page.Music && DualSideApi.PeerChoosingMusic)
             {
-                MelonLogger.Msg("[Bench] Both at Track 2 MusicSelect -> touching E5 to Rejoin");
-                PulseTouch(0, Area.E5);
-                _nextActionAt = now + 1.5f;
+                MelonLogger.Msg("[Bench] Both at Track 2 MusicSelect -> holding E5 on BOTH sides (Host + Sidecar) for 1.1s to Rejoin");
+                PulseTouch(0, Area.E5, 1.1f);
+                int sidecarFrames = Mathf.Clamp(Mathf.RoundToInt(1.2f / Mathf.Max(Time.unscaledDeltaTime, 0.004f)), 90, 300);
+                DualProcessHost.SendRemoteInput(2, (int)Area.E5, sidecarFrames);
+                _nextActionAt = now + 2.2f;
             }
+        }
+    }
+
+    private static void StepSecondPart(float now)
+    {
+        if (DualSideApi.IsSplit)
+        {
+            if (now - _stageAt < 4.5f) return;
+            MelonLogger.Msg($"[Bench] SECOND SPLIT VERIFIED! sidecarReady={DualSideApi.IsSidecarReady} peerPhase={DualSideApi.PeerPhase}");
+            Finish();
+            return;
+        }
+
+        var msp = FindProcess<MusicSelectProcess>(_mgrA);
+        if (msp != null && IsMusicSelectReady(msp, 0, out var p0) && IsMusicSelectReady(msp, 1, out var p1)
+            && (p0 == Page.Music || p0 == Page.Genre) && (p1 == Page.Music || p1 == Page.Genre))
+        {
+            MelonLogger.Msg("[Bench] Holding E5 on BOTH sides for 1.0s for second split");
+            HoldTouchBoth(Area.E5, 1.0f);
+            _nextActionAt = now + 2.0f;
         }
     }
 
