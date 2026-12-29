@@ -19,17 +19,23 @@ namespace SinmaiDualSide.Sidecar;
 [SuppressMessage("ReSharper", "InconsistentNaming")]
 internal static class DualProcessHost
 {
+    private struct RejoinState
+    {
+        public bool Active;
+        public bool CurtainClosed;
+        public float RequestedAt;
+        public FadeProcess Fade;
+        public byte[] SeatBytes;
+        public Action OnApplied;
+    }
+
     private static SidecarIpcLink _link;
     private static System.Diagnostics.Process _sidecarProc;
     private static bool _sidecarExitLogged;
     private static ProcessDataContainer _boxA;
     private static Transform _right, _hiddenA;
     private static bool _bootSynced;
-    private static bool _rejoinPending;
-    private static bool _rejoinCurtainClosed;
-    private static float _rejoinRequestedAt;
-    private static FadeProcess _rejoinFade;
-    private static byte[] _pendingRejoinSeat;
+    private static RejoinState _rejoin;
     private static int _rejoinDismissDelayFrames;
     private static bool _deferHideRightUntilReady;
     private static bool _pendingSideEndedRestore;
@@ -170,27 +176,29 @@ internal static class DualProcessHost
         if (!IsSplit) return;
         _link?.Send(IpcMsgType.RejoinDismiss);
         RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.Aborted);
+        SideChoice.Forget();
     }
-
-    private static Action _onRejoinApplied;
 
     internal static void RequestRejoin(FadeProcess curtain, Action onApplied = null)
     {
-        if (!IsSplit || _rejoinPending || _link == null) return;
-        _rejoinPending = true;
-        _rejoinCurtainClosed = curtain == null;
-        _rejoinFade = curtain;
-        _pendingRejoinSeat = null;
-        _rejoinRequestedAt = Time.unscaledTime;
-        _onRejoinApplied = onApplied;
+        if (!IsSplit || _rejoin.Active || _link == null) return;
+        _rejoin = new RejoinState
+        {
+            Active = true,
+            CurtainClosed = curtain == null,
+            RequestedAt = Time.unscaledTime,
+            Fade = curtain,
+            SeatBytes = null,
+            OnApplied = onApplied
+        };
         _link.Send(IpcMsgType.RejoinRequest);
         MelonLogger.Msg("[DualSide] Requested Rejoin from Sidecar");
     }
 
     internal static void OnRejoinCurtainClosed()
     {
-        if (!_rejoinPending) return;
-        _rejoinCurtainClosed = true;
+        if (!_rejoin.Active) return;
+        _rejoin.CurtainClosed = true;
         TryFinishPendingRejoin();
     }
 
@@ -230,11 +238,11 @@ internal static class DualProcessHost
             if (_rejoinDismissDelayFrames == 0) _link.Send(IpcMsgType.RejoinDismiss);
         }
 
-        if (_rejoinPending && _rejoinCurtainClosed && Time.unscaledTime - _rejoinRequestedAt > 3.5f)
+        if (_rejoin.Active && Time.unscaledTime - _rejoin.RequestedAt > 4.0f)
         {
             MelonLogger.Warning("[DualSide] Rejoin timed out waiting for Sidecar payload -> restoring Host curtain");
-            var cb = _onRejoinApplied;
-            var fade = _rejoinFade;
+            var cb = _rejoin.OnApplied;
+            var fade = _rejoin.Fade;
             _link.Send(IpcMsgType.RejoinDismiss);
             RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.Aborted, keepFadeOnTop: fade);
             cb?.Invoke();
@@ -245,8 +253,8 @@ internal static class DualProcessHost
             _sidecarExitLogged = true;
             IsSidecarReady = false;
             MelonLogger.Error($"[DualSide] Sidecar process exited unexpectedly (exitCode={_sidecarProc.ExitCode})");
-            var cb = _rejoinPending ? _onRejoinApplied : null;
-            var fade = _rejoinFade;
+            var cb = _rejoin.Active ? _rejoin.OnApplied : null;
+            var fade = _rejoin.Fade;
             if (IsSplit) RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.Aborted, keepFadeOnTop: fade);
             cb?.Invoke();
         }
@@ -384,26 +392,23 @@ internal static class DualProcessHost
 
     private static void CompleteRejoin(byte[] seatBytes)
     {
-        if (!IsSplit || !_rejoinPending) return;
-        _pendingRejoinSeat = seatBytes;
+        if (!IsSplit || !_rejoin.Active) return;
+        _rejoin.SeatBytes = seatBytes;
         TryFinishPendingRejoin();
     }
 
     private static void TryFinishPendingRejoin()
     {
-        if (!IsSplit || !_rejoinPending || !_rejoinCurtainClosed || _pendingRejoinSeat == null) return;
-        var seatBytes = _pendingRejoinSeat;
-        var cb = _onRejoinApplied;
-        var fade = _rejoinFade;
-        _pendingRejoinSeat = null;
-        _onRejoinApplied = null;
-        _rejoinFade = null;
+        if (!IsSplit || !_rejoin.Active || !_rejoin.CurtainClosed || _rejoin.SeatBytes == null) return;
+        var seatBytes = _rejoin.SeatBytes;
+        var cb = _rejoin.OnApplied;
+        var fade = _rejoin.Fade;
 
         SideSnapshot.ApplySeat(seatBytes, seat: 1, overwriteScalars: false);
         RestoreHostRightMonitor(withCredit: true, DualSideSplitExitReason.Rejoined, keepFadeOnTop: fade);
         Tell(_boxA, ProcessType.CommonProcess, 20000);
         Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);
-        // Wait 2 rendered frames so Host's closed right curtain is presented before Sidecar hides its overlay.
+        // Set after RestoreHostRightMonitor clears state so Host presents its closed right curtain for 2 frames first.
         _rejoinDismissDelayFrames = 2;
         MelonLogger.Msg("[DualSide] Rejoined 2P credit back into Host");
         cb?.Invoke();
@@ -415,12 +420,9 @@ internal static class DualProcessHost
         IsSplit = false;
         IsPartPending = false;
         _deferHideRightUntilReady = false;
-        _rejoinPending = false;
-        _rejoinCurtainClosed = false;
-        _rejoinFade = null;
-        _pendingRejoinSeat = null;
+        _rejoin = default;
+        _rejoinDismissDelayFrames = 0;
         _pendingSideEndedRestore = false;
-        _onRejoinApplied = null;
         PeerState = null;
         PublicPeerState = null;
         SplitGuards.ClearPartFade();

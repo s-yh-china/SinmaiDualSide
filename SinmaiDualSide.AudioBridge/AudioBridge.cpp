@@ -35,7 +35,7 @@
 namespace {
 
 static constexpr uint32_t kShmMagic = 0x53444142u; // 'SDAB'
-static constexpr uint32_t kShmVersion = 2u;
+static constexpr uint32_t kShmVersion = 3u;
 static constexpr uint32_t kRingCapacityFrames = 16384u; // power of two (~341ms @ 48kHz)
 static constexpr uint32_t kRingMask = kRingCapacityFrames - 1u;
 static constexpr uint32_t kMaxBlockAlign = 32u; // up to 8ch * 4B
@@ -129,6 +129,7 @@ struct AudioBridgeStatus {
     uint32_t hostMinPeriodFrames;
     uint32_t hostPollTuned;
 };
+static_assert(sizeof(AudioBridgeStatus) == 128, "AudioBridgeStatus layout mismatch");
 
 static bool g_initialized = false;
 static bool g_isHost = false;
@@ -141,6 +142,7 @@ static HANDLE g_tickEvent = nullptr;
 // Host-audio-thread-only mixer state (strictly single-writer)
 static uint32_t g_mixObservedEpoch = 0;
 static bool g_mixPrimed = false;
+static std::atomic<uint32_t> g_hostDelayResetEpoch{0};
 
 using CoCreateInstanceFn = HRESULT(WINAPI*)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
 static CoCreateInstanceFn g_origCoCreateInstance = nullptr;
@@ -510,6 +512,7 @@ private:
         if (blockAlign == 0 || sampleRate == 0) return;
 
         const uint32_t delayFrames = CalcRingLeadFrames(sampleRate);
+        const uint32_t resetEpoch = g_hostDelayResetEpoch.load(std::memory_order_acquire);
         if (!_delayBuf || _delayFrames != delayFrames || _delayBlockAlign != blockAlign) {
             delete[] _delayBuf;
             delete[] _scratch;
@@ -518,6 +521,11 @@ private:
             _scratch = new uint8_t[bytes]();
             _delayFrames = delayFrames;
             _delayBlockAlign = blockAlign;
+            _silentTailFrames = delayFrames;
+            _observedDelayResetEpoch = resetEpoch;
+        } else if (resetEpoch != _observedDelayResetEpoch) {
+            _observedDelayResetEpoch = resetEpoch;
+            std::memset(_delayBuf, 0, static_cast<size_t>(delayFrames) * blockAlign);
             _silentTailFrames = delayFrames;
         }
 
@@ -562,6 +570,7 @@ private:
     uint32_t _delayFrames = 0;
     uint32_t _delayBlockAlign = 0;
     uint32_t _silentTailFrames = 0;
+    uint32_t _observedDelayResetEpoch = 0;
 };
 
 class HostAudioClient final : public ComWrapper<IAudioClient> {
@@ -602,51 +611,8 @@ public:
         REFERENCE_TIME usedBuf = hnsBufferDuration;
         REFERENCE_TIME usedPeriod = hnsPeriodicity;
         uint32_t pollTuned = 0;
-        bool triedLowLatency = false;
-
-        // Shrink Exclusive Timer-Driven polling buffers (e.g. CRI's default 16ms/period=0) toward 4ms period / 8ms buffer.
-        if (ShareMode == AUDCLNT_SHAREMODE_EXCLUSIVE && StreamFlags == 0 && hnsPeriodicity == 0
-            && pFormat != nullptr && pFormat->nSamplesPerSec > 0 && defP > 0 && minP > 0) {
-            constexpr REFERENCE_TIME kTargetPollPeriodHns = 40000; // 4.0ms
-            REFERENCE_TIME targetPer = std::max<REFERENCE_TIME>(kTargetPollPeriodHns, minP);
-            if (targetPer < defP) {
-                triedLowLatency = true;
-                REFERENCE_TIME tryBuf = targetPer * 2;
-                REFERENCE_TIME tryPer = targetPer;
-                hr = _real->Initialize(ShareMode, StreamFlags, tryBuf, tryPer, pFormat, AudioSessionGuid);
-                if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
-                    UINT32 alignedFrames = 0;
-                    if (SUCCEEDED(_real->GetBufferSize(&alignedFrames)) && alignedFrames > 0) {
-                        REFERENCE_TIME alignedBuf = static_cast<REFERENCE_TIME>(
-                            (10000000ULL * alignedFrames + pFormat->nSamplesPerSec / 2u) / pFormat->nSamplesPerSec);
-                        if (alignedBuf > 0 && (hnsBufferDuration <= 0 || alignedBuf < hnsBufferDuration) && RefreshClient()) {
-                            tryBuf = alignedBuf;
-                            tryPer = std::min<REFERENCE_TIME>(targetPer, alignedBuf);
-                            hr = _real->Initialize(ShareMode, StreamFlags, tryBuf, tryPer, pFormat, AudioSessionGuid);
-                            if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED && targetPer < alignedBuf && RefreshClient()) {
-                                tryBuf = alignedBuf;
-                                tryPer = alignedBuf;
-                                hr = _real->Initialize(ShareMode, StreamFlags, tryBuf, tryPer, pFormat, AudioSessionGuid);
-                            }
-                        }
-                    }
-                }
-                if (SUCCEEDED(hr)) {
-                    pollTuned = 1u;
-                    usedBuf = tryBuf;
-                    usedPeriod = tryPer;
-                } else {
-                    // Restore a clean IAudioClient before lossless fallback to CRI's original parameters.
-                    RefreshClient();
-                    pollTuned = 2u;
-                    usedBuf = hnsBufferDuration;
-                    usedPeriod = hnsPeriodicity;
-                    hr = _real->Initialize(ShareMode, StreamFlags, hnsBufferDuration, hnsPeriodicity, pFormat, AudioSessionGuid);
-                }
-            }
-        }
-
-        if (!triedLowLatency) {
+        if (!TryInitLowLatencyExclusive(ShareMode, StreamFlags, hnsBufferDuration, hnsPeriodicity, pFormat, AudioSessionGuid,
+                defP, minP, hr, usedBuf, usedPeriod, pollTuned)) {
             hr = _real->Initialize(ShareMode, StreamFlags, hnsBufferDuration, hnsPeriodicity, pFormat, AudioSessionGuid);
         }
 
@@ -718,7 +684,13 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Start() override { return _real->Start(); }
     HRESULT STDMETHODCALLTYPE Stop() override { return _real->Stop(); }
-    HRESULT STDMETHODCALLTYPE Reset() override { return _real->Reset(); }
+    HRESULT STDMETHODCALLTYPE Reset() override {
+        HRESULT hr = _real->Reset();
+        if (SUCCEEDED(hr)) {
+            g_hostDelayResetEpoch.fetch_add(1u, std::memory_order_release);
+        }
+        return hr;
+    }
     HRESULT STDMETHODCALLTYPE SetEventHandle(HANDLE eventHandle) override { return _real->SetEventHandle(eventHandle); }
 
     HRESULT STDMETHODCALLTYPE GetService(REFIID riid, void** ppv) override {
@@ -733,6 +705,66 @@ public:
     }
 
 private:
+    // Shrink Exclusive Timer-Driven polling buffers (e.g. CRI's default 16ms/period=0) toward 4ms period / 8ms buffer.
+    bool TryInitLowLatencyExclusive(
+        AUDCLNT_SHAREMODE shareMode,
+        DWORD streamFlags,
+        REFERENCE_TIME origBuf,
+        REFERENCE_TIME origPer,
+        const WAVEFORMATEX* pFormat,
+        LPCGUID audioSessionGuid,
+        REFERENCE_TIME defP,
+        REFERENCE_TIME minP,
+        HRESULT& outHr,
+        REFERENCE_TIME& outBuf,
+        REFERENCE_TIME& outPer,
+        uint32_t& outPollTuned)
+    {
+        if (shareMode != AUDCLNT_SHAREMODE_EXCLUSIVE || streamFlags != 0 || origPer != 0) return false;
+        if (!pFormat || pFormat->nSamplesPerSec == 0 || defP <= 0 || minP <= 0) return false;
+
+        constexpr REFERENCE_TIME kTargetPollPeriodHns = 40000; // 4.0ms
+        const REFERENCE_TIME targetPer = std::max<REFERENCE_TIME>(kTargetPollPeriodHns, minP);
+        if (targetPer >= defP) return false;
+
+        REFERENCE_TIME tryBuf = targetPer * 2;
+        REFERENCE_TIME tryPer = targetPer;
+        HRESULT hr = _real->Initialize(shareMode, streamFlags, tryBuf, tryPer, pFormat, audioSessionGuid);
+
+        if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+            UINT32 alignedFrames = 0;
+            if (SUCCEEDED(_real->GetBufferSize(&alignedFrames)) && alignedFrames > 0) {
+                const REFERENCE_TIME alignedBuf = static_cast<REFERENCE_TIME>(
+                    (10000000ULL * alignedFrames + pFormat->nSamplesPerSec / 2u) / pFormat->nSamplesPerSec);
+                if (alignedBuf > 0 && (origBuf <= 0 || alignedBuf < origBuf) && RefreshClient()) {
+                    tryBuf = alignedBuf;
+                    tryPer = std::min<REFERENCE_TIME>(targetPer, alignedBuf);
+                    hr = _real->Initialize(shareMode, streamFlags, tryBuf, tryPer, pFormat, audioSessionGuid);
+                    if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED && targetPer < alignedBuf && RefreshClient()) {
+                        tryPer = alignedBuf;
+                        hr = _real->Initialize(shareMode, streamFlags, tryBuf, tryPer, pFormat, audioSessionGuid);
+                    }
+                }
+            }
+        }
+
+        if (SUCCEEDED(hr)) {
+            outHr = hr;
+            outBuf = tryBuf;
+            outPer = tryPer;
+            outPollTuned = 1u;
+            return true;
+        }
+
+        // Restore a clean IAudioClient before lossless fallback to CRI's original parameters.
+        RefreshClient();
+        outPollTuned = 2u;
+        outBuf = origBuf;
+        outPer = origPer;
+        outHr = _real->Initialize(shareMode, streamFlags, origBuf, origPer, pFormat, audioSessionGuid);
+        return true;
+    }
+
     bool RefreshClient() {
         if (!_parentDevice) return false;
         IAudioClient* fresh = nullptr;
@@ -1446,6 +1478,9 @@ __declspec(dllexport) int __cdecl AudioBridge_Init(int isHost, int port) {
         g_shm->version = kShmVersion;
         g_mixObservedEpoch = 0;
         g_mixPrimed = false;
+    } else if (g_shm->magic != 0 && (g_shm->magic != kShmMagic || g_shm->version != kShmVersion)) {
+        CleanupInitFailure();
+        return -5;
     }
 
     g_tickEvent = CreateEventW(nullptr, FALSE, FALSE, evtName);
