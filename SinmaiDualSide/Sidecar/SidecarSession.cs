@@ -6,6 +6,7 @@ using HarmonyLib;
 using IO;
 using MAI2.Util;
 using Manager;
+using Mecha;
 using Monitor;
 using Process;
 using Process.AdvertiseCommercial;
@@ -342,6 +343,9 @@ internal static class SidecarSession
         SideSound.Split(true);
         SidecarServiceProxy.SidecarResetAimeState();
 
+        ResetPhase(SessionPhase.WaitingReady, standalone: false);
+        ResetLedFadeState(restoreOutGameLight: true);
+
         var pm = _box.processManager;
         pm.AddProcess(new CommonProcess(_box), 10);
         pm.AddProcess(new PleaseWaitProcess(_box));
@@ -353,7 +357,6 @@ internal static class SidecarSession
         SplitGuards.HideBootOverlays(_box.RightMonitor);
         pm.AddProcess(new MusicSelectProcess(_box), 20);
 
-        ResetPhase(SessionPhase.WaitingReady, standalone: false);
         _wantTrackSkip = false;
         _nextHeartbeatAt = 0f;
         SideChoice.Forget();
@@ -376,14 +379,16 @@ internal static class SidecarSession
         SideSound.Split(true);
         SidecarServiceProxy.SidecarResetAimeState();
 
+        ResetPhase(SessionPhase.WaitingReady, standalone: true);
+        _wasAtTitle = true;
+        ResetLedFadeState(restoreOutGameLight: true);
+
         var pm = _box.processManager;
         pm.AddProcess(new CommonProcess(_box), 10);
         pm.AddProcess(new AdvertiseProcess(_box), 20);
         pm.Update();
         SplitGuards.HideBootOverlays(_box.RightMonitor);
 
-        ResetPhase(SessionPhase.WaitingReady, standalone: true);
-        _wasAtTitle = true;
         _wantTrackSkip = false;
         _nextHeartbeatAt = 0f;
         SideChoice.Forget();
@@ -408,6 +413,7 @@ internal static class SidecarSession
     {
         var wasActive = IsSessionActive;
         ResetPhase(SessionPhase.Inactive);
+        ResetLedFadeState(restoreOutGameLight: false);
         _wantTrackSkip = false;
         PeerState = null;
         PublicPeerState = null;
@@ -428,6 +434,28 @@ internal static class SidecarSession
         }
         if (notifyEnded) _link?.Send(IpcMsgType.SideEnded);
         GC.Collect();
+    }
+
+    // Stops any lingering AdvDemo/Advertise LED auto-fade loops in Sidecar; when entering a session, restores normal out-game cabinet lighting.
+    private static void ResetLedFadeState(bool restoreOutGameLight)
+    {
+        try
+        {
+            var ledIf = MechaManager.LedIf;
+            if (ledIf != null)
+            {
+                for (var i = 0; i < ledIf.Length; i++)
+                    ledIf[i]?.SetLedAllOff();
+                if (restoreOutGameLight && ledIf.Length > 1)
+                    ledIf[1]?.SetColorMultiFet(Bd15070_4IF.BodyBrightOutGame);
+            }
+            if (restoreOutGameLight)
+                MechaManager.Jvs?.SetPwmOutput(1, CommonScriptable.GetLedSetting().BillboardMainColor);
+        }
+        catch (Exception ex)
+        {
+            SidecarRole.Warn($"ResetLedFadeState failed: {ex.Message}");
+        }
     }
 
     private static void ClearActiveProcesses()
