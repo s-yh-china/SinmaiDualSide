@@ -10,6 +10,7 @@
         <PlatformTarget>x64</PlatformTarget>
         <Platforms>x64</Platforms>
         <Prefer32Bit>false</Prefer32Bit>
+        <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
     </PropertyGroup>
 
     <PropertyGroup>
@@ -35,7 +36,11 @@
         </Reference>
     </ItemGroup>
 
-    <Target Name="BuildAudioBridge" BeforeTargets="AssignTargetPaths" Inputs="..\SinmaiDualSide.AudioBridge\AudioBridge.cpp" Outputs="Assets\SinmaiDualSide.AudioBridge.dll">
+    <Target Name="BuildAudioBridge" BeforeTargets="AssignTargetPaths">
         <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\SinmaiDualSide.AudioBridge\build.ps1&quot;" />
+    </Target>
+
+    <Target Name="CleanAudioBridge" AfterTargets="Clean">
+        <Delete Files="$(MSBuildThisFileDirectory)Assets\SinmaiDualSide.AudioBridge.dll" />
     </Target>
 </Project>
