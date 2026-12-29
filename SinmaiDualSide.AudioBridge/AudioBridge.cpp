@@ -40,6 +40,7 @@ static constexpr uint32_t kRingCapacityFrames = 16384u; // power of two (~341ms 
 static constexpr uint32_t kRingMask = kRingCapacityFrames - 1u;
 static constexpr uint32_t kMaxBlockAlign = 32u; // up to 8ch * 4B
 static constexpr uint32_t kRingBytes = kRingCapacityFrames * kMaxBlockAlign;
+static constexpr uint32_t kMinRingLeadFrames = 192u; // 4.0ms @ 48kHz
 
 enum SampleEncoding : uint32_t {
     kEncUnknown = 0,
@@ -309,7 +310,7 @@ static void MixFromRingBuffer(uint8_t* dst, uint32_t numFrames, DWORD* flags) {
 
     // Maintain a tight, fixed prime cushion (~4ms @ 48kHz for sub-period callbacks, or 2x burst)
     // so scheduling jitter between Host and Sidecar never causes audible underrun clicks.
-    const uint64_t targetLead = std::min<uint64_t>(1024ULL, std::max<uint64_t>(192ULL, static_cast<uint64_t>(numFrames) * 2ULL));
+    const uint64_t targetLead = std::min<uint64_t>(1024ULL, std::max<uint64_t>(kMinRingLeadFrames, static_cast<uint64_t>(numFrames) * 2ULL));
     if (!g_mixPrimed) {
         if (avail < targetLead) return;
         if (avail > targetLead * 2ULL) {
@@ -736,22 +737,23 @@ public:
         _blockAlign = pFormat->nBlockAlign;
         _encoding = static_cast<uint32_t>(DetectEncoding(pFormat));
 
+        const uint32_t ringLeadFrames = std::max<uint32_t>(kMinRingLeadFrames, _sampleRate / 250u);
         if (g_shm && g_shm->hostReady.load(std::memory_order_acquire) != 0 && g_shm->hostPeriodFrames > 0) {
             _periodHns = g_shm->hostPeriodHns;
             _periodFrames = g_shm->hostPeriodFrames;
-            // Give Timer-Driven virtual buffer enough headroom (>= 33ms @ 48kHz) so brief OS scheduling
-            // hiccups never clip a single frame; actual 2P latency is governed solely by targetLead.
-            const uint32_t minTimerBuf = std::max<uint32_t>(_sampleRate / 30u, _periodFrames * 2u);
+            // Sidecar disables Win11 timer throttling (Sleep(1) wakes every ~2ms), so Timer-Driven mode
+            // reports the exact physical pipeline depth (hostBufferFrames + 4ms ring lead) to keep
+            // CRI Atom's audio-visual clock aligned with the speaker output.
             _bufferFrames = _eventDriven
                 ? (ShareMode == AUDCLNT_SHAREMODE_EXCLUSIVE
                     ? g_shm->hostBufferFrames
                     : std::max<uint32_t>(g_shm->hostBufferFrames, _periodFrames * 2u))
-                : std::max<uint32_t>(g_shm->hostBufferFrames, minTimerBuf);
+                : (g_shm->hostBufferFrames + ringLeadFrames);
         } else {
             _periodHns = hnsPeriodicity > 0 ? hnsPeriodicity : (hnsBufferDuration > 0 ? hnsBufferDuration : 100000);
             _periodFrames = static_cast<uint32_t>((static_cast<uint64_t>(_periodHns) * _sampleRate + 5000000ULL) / 10000000ULL);
             if (_periodFrames == 0) _periodFrames = 480;
-            _bufferFrames = _eventDriven ? (_periodFrames * 2u) : std::max<uint32_t>(_sampleRate / 30u, _periodFrames * 2u);
+            _bufferFrames = _eventDriven ? (_periodFrames * 2u) : (_periodFrames + ringLeadFrames);
         }
         if (_bufferFrames < _periodFrames) _bufferFrames = _periodFrames;
 
