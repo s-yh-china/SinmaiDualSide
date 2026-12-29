@@ -29,6 +29,11 @@ internal static class SidecarSession
     private static bool _isReady;
     private static bool _waitingFirstFrame;
     private static bool _waitingStandaloneFrame;
+    private static int _readyRenderFrames;
+    private static bool _waitingOverlayCommit;
+    private static int _overlayCommitFrames;
+    private static bool _waitingRejoinDismiss;
+    private static float _rejoinDismissSince;
     private static bool _wasAtTitle;
     private static bool _windowVisible;
     private static int _hostX, _hostY, _hostW, _hostH;
@@ -129,26 +134,56 @@ internal static class SidecarSession
         }
 
         SidecarWindow.UpdateSchedulingPriority(GameHandles.IsInSong(1), PeerState?.InSong ?? false);
+        if (_waitingRejoinDismiss)
+        {
+            if (!_link.IsConnected || Time.unscaledTime - _rejoinDismissSince > 2.5f)
+            {
+                SidecarRole.Warn("RejoinDismiss timed out or link dropped -> returning to standby");
+                EndSessionToStandby(notifyEnded: false, DualSideSplitExitReason.Rejoined);
+            }
+            return;
+        }
+
         GameDiagnostics.RecordFrame(Time.unscaledDeltaTime * 1000f);
         try { SideChoice.FrameSidecar(_box, PeerState); }
         catch (Exception ex) { SidecarRole.Error($"SideChoice error: {ex}"); }
 
-        if (_waitingFirstFrame && (_waitingStandaloneFrame ? IsAtTitle() : IsMusicSelectVisible()))
+        if (_waitingFirstFrame)
         {
-            var standalone = _waitingStandaloneFrame;
-            _waitingFirstFrame = false;
-            _waitingStandaloneFrame = false;
-            ShowOverlay();
-            SendHeartbeat();
-            _link.Send(IpcMsgType.PartReady);
-            SidecarRole.Log(standalone
-                ? "2P standalone Advertise ready -> overlay shown & PartReady sent"
-                : "2P MusicSelect ready -> overlay shown & PartReady sent");
+            var ready = _waitingStandaloneFrame ? IsAtTitle() : IsMusicSelectVisible();
+            if (ready)
+            {
+                if (++_readyRenderFrames >= 3)
+                {
+                    _waitingFirstFrame = false;
+                    _waitingOverlayCommit = true;
+                    _overlayCommitFrames = 0;
+                    ShowOverlay();
+                    SendHeartbeat();
+                }
+            }
+            else
+            {
+                _readyRenderFrames = 0;
+            }
+        }
+        else if (_waitingOverlayCommit)
+        {
+            if (++_overlayCommitFrames >= 2)
+            {
+                var standalone = _waitingStandaloneFrame;
+                _waitingOverlayCommit = false;
+                _waitingStandaloneFrame = false;
+                _link.Send(IpcMsgType.PartReady);
+                SidecarRole.Log(standalone
+                    ? "2P standalone Advertise ready -> overlay shown & PartReady sent"
+                    : "2P MusicSelect ready -> overlay shown & PartReady sent");
+            }
         }
 
         // Stay active on 2P Advertise/title after finishing a credit so 2P can independently re-enter while 1P plays;
         // Host coordinates returning both sides to single-process once both are idle at title.
-        var atTitle = !_waitingFirstFrame && IsAtTitle();
+        var atTitle = !_waitingFirstFrame && !_waitingOverlayCommit && IsAtTitle();
         if (atTitle && !_wasAtTitle)
         {
             SidePhaseTracker.ResetSide(1);
@@ -235,10 +270,16 @@ internal static class SidecarSession
                     break;
 
                 case IpcMsgType.RejoinRequest:
+                    if (!IsSessionActive || _waitingRejoinDismiss) break;
                     if (!IsAtTitle() && (Singleton<UserDataManager>.Instance.GetUserData(1)?.IsEntry ?? false))
-                        CompleteRejoinToHost();
+                        SideChoice.EnsureSidecarRejoinCurtain(_box, CompleteRejoinToHost);
                     else
                         EndSessionToStandby(notifyEnded: false, DualSideSplitExitReason.Aborted);
+                    break;
+
+                case IpcMsgType.RejoinDismiss:
+                    if (IsSessionActive)
+                        EndSessionToStandby(notifyEnded: false, _waitingRejoinDismiss ? DualSideSplitExitReason.Rejoined : DualSideSplitExitReason.Aborted);
                     break;
 
                 case IpcMsgType.AimeState:
@@ -306,9 +347,14 @@ internal static class SidecarSession
         IsSessionActive = true;
         _waitingFirstFrame = true;
         _waitingStandaloneFrame = false;
+        _readyRenderFrames = 0;
+        _waitingOverlayCommit = false;
+        _overlayCommitFrames = 0;
+        _waitingRejoinDismiss = false;
         _wasAtTitle = false;
         _wantTrackSkip = false;
         _nextHeartbeatAt = 0f;
+        SideChoice.Forget();
         SidecarRole.Log($"BeginSession initialized in {sw.ElapsedMilliseconds}ms (track={GameManager.MusicTrackNumber}, user={Singleton<UserDataManager>.Instance.GetUserData(1)?.Detail?.UserName})");
         DualSideApi.RaiseSplitEntered();
     }
@@ -337,21 +383,30 @@ internal static class SidecarSession
         IsSessionActive = true;
         _waitingFirstFrame = true;
         _waitingStandaloneFrame = true;
+        _readyRenderFrames = 0;
+        _waitingOverlayCommit = false;
+        _overlayCommitFrames = 0;
+        _waitingRejoinDismiss = false;
         _wasAtTitle = true;
         _wantTrackSkip = false;
         _nextHeartbeatAt = 0f;
+        SideChoice.Forget();
         SidecarRole.Log($"BeginStandalone initialized in {sw.ElapsedMilliseconds}ms");
         DualSideApi.RaiseSplitEntered();
     }
 
     private static void CompleteRejoinToHost()
     {
-        if (!IsSessionActive) return;
+        if (!IsSessionActive || _waitingRejoinDismiss) return;
         var sw = Stopwatch.StartNew();
         var bytes = SideSnapshot.CaptureSeat(1, _hostX, _hostY, _hostW, _hostH);
         _link?.Send(IpcMsgType.RejoinPayload, bytes);
-        SidecarRole.Log($"RejoinPayload captured & sent ({bytes.Length} B in {sw.ElapsedMilliseconds}ms)");
-        EndSessionToStandby(notifyEnded: false, DualSideSplitExitReason.Rejoined);
+        SidecarRole.Log($"RejoinPayload captured & sent ({bytes.Length} B in {sw.ElapsedMilliseconds}ms); holding closed curtain until RejoinDismiss");
+        var gen = SidecarServiceProxy.SidecarResetAimeState();
+        SendAimeControl(false, false, 0, gen);
+        SoundManager.StopAll();
+        _waitingRejoinDismiss = true;
+        _rejoinDismissSince = Time.unscaledTime;
     }
 
     private static void EndSessionToStandby(bool notifyEnded, DualSideSplitExitReason reason)
@@ -360,10 +415,15 @@ internal static class SidecarSession
         IsSessionActive = false;
         _waitingFirstFrame = false;
         _waitingStandaloneFrame = false;
+        _readyRenderFrames = 0;
+        _waitingOverlayCommit = false;
+        _overlayCommitFrames = 0;
+        _waitingRejoinDismiss = false;
         _wasAtTitle = false;
         _wantTrackSkip = false;
         PeerState = null;
         PublicPeerState = null;
+        SideChoice.Forget();
         var gen = SidecarServiceProxy.SidecarResetAimeState();
         SendAimeControl(false, false, 0, gen);
         SoundManager.StopAll();

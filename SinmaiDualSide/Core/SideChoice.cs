@@ -62,6 +62,7 @@ internal static class SideChoice
     private static byte _localHoldByte;
     private static FadeProcess _curtain;
     private static Action _behind;
+    private static bool _sidecarCurtainClosed;
 
     internal static byte LocalHoldByte => _localHoldByte;
     internal static bool IsHoldingActive => _localHoldByte > 0;
@@ -84,6 +85,7 @@ internal static class SideChoice
     {
         _curtain = null;
         _behind = null;
+        _sidecarCurtainClosed = false;
         ResetPairHolds(keepRejoinFlag: false);
         Plates[0]?.Hide();
         Plates[1]?.Hide();
@@ -92,9 +94,15 @@ internal static class SideChoice
         IdlePlates[0] = IdlePlates[1] = null;
     }
 
-    private static void HideCopyrightUnderPlate(MusicChainCardObejct __instance, RawImage ____copyRightImage)
+    private static void HideCopyrightUnderPlate(MusicChainCardObejct __instance, Texture2D copyrightTexture, RawImage ____copyRightImage)
     {
         if (__instance == null || ____copyRightImage == null) return;
+        // MusicChainCardObejct.SetCopyright(null) hides the holder without clearing the recycled RawImage.texture.
+        if (copyrightTexture == null)
+        {
+            ____copyRightImage.texture = null;
+            return;
+        }
         var cardTransform = __instance.transform;
         for (var i = 0; i < Plates.Length; i++)
         {
@@ -207,12 +215,44 @@ internal static class SideChoice
     private static void TriggerHostRejoin(ProcessDataContainer boxA, MusicSelectProcess select)
     {
         _rejoinRequested = true;
-        KeepPlace(select);
-        var captured = select;
-        DualProcessHost.RequestRejoin(() =>
+        var curtain = Leave(select, boxA, next: null);
+        Behind(curtain, _ => DualProcessHost.OnRejoinCurtainClosed());
+        DualProcessHost.RequestRejoin(curtain, () => boxA.processManager.AddProcess(new MusicSelectProcess(boxA), 20));
+    }
+
+    internal static Transform GetCurtainMonitor(FadeProcess curtain, int side)
+    {
+        if (curtain == null || Curtains == null) return null;
+        return Curtains.GetValue(curtain) is GameObject[] gos && side >= 0 && side < gos.Length && gos[side] != null
+            ? gos[side].transform
+            : null;
+    }
+
+    // Closes Sidecar's native FadeProcess curtain before handing back 2P state so the right screen stays fully covered.
+    internal static void EnsureSidecarRejoinCurtain(ProcessDataContainer boxB, Action onClosed)
+    {
+        if (_sidecarCurtainClosed)
         {
-            var cur = Select(boxA) ?? captured;
-            if (cur != null) Leave(cur, boxA, new MusicSelectProcess(boxA));
+            onClosed?.Invoke();
+            return;
+        }
+        if (_curtain != null)
+        {
+            if (onClosed != null) _behind += onClosed;
+            return;
+        }
+        var select = Select(boxB);
+        if (select == null)
+        {
+            _sidecarCurtainClosed = true;
+            onClosed?.Invoke();
+            return;
+        }
+        var curtain = Leave(select, boxB, next: null);
+        Behind(curtain, _ =>
+        {
+            _sidecarCurtainClosed = true;
+            onClosed?.Invoke();
         });
     }
 

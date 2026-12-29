@@ -26,6 +26,12 @@ internal static class DualProcessHost
     private static Transform _right, _hiddenA;
     private static bool _bootSynced;
     private static bool _rejoinPending;
+    private static bool _rejoinCurtainClosed;
+    private static float _rejoinRequestedAt;
+    private static FadeProcess _rejoinFade;
+    private static byte[] _pendingRejoinSeat;
+    private static int _rejoinDismissDelayFrames;
+    private static bool _deferHideRightUntilReady;
     private static bool _pendingSideEndedRestore;
     private static float _nextHeartbeatAt;
     private static float _nextRectSyncAt;
@@ -104,9 +110,9 @@ internal static class DualProcessHost
         var seatBytes = SideSnapshot.CaptureSeat(1, _lastRect.Left, _lastRect.Top, _lastRect.Width, _lastRect.Height);
 
         _hiddenA = MakeHidden(_right);
-        for (var i = _right.childCount - 1; i >= 0; i--)
-            if (_right.GetChild(i) != curtain) _right.GetChild(i).SetParent(_hiddenA, false);
+        MoveChildrenInOrder(_right, _hiddenA, skip: curtain);
         _boxA.RightMonitor = _hiddenA;
+        _deferHideRightUntilReady = false;
         IsPartPending = true;
         IsSplit = true;
         SplitGuards.BeginPartFade(fade);
@@ -144,10 +150,8 @@ internal static class DualProcessHost
         }
 
         SidecarWindow.TryGetRightMonitorScreenRect(out _lastRect);
-        _hiddenA = MakeHidden(_right);
-        for (var i = _right.childCount - 1; i >= 0; i--)
-            _right.GetChild(i).SetParent(_hiddenA, false);
-        _boxA.RightMonitor = _hiddenA;
+        // Keep Host's right monitor visible until Sidecar confirms its overlay has covered the right screen.
+        _deferHideRightUntilReady = true;
         IsPartPending = true;
         IsSplit = true;
 
@@ -164,19 +168,30 @@ internal static class DualProcessHost
     internal static void AbortToSingle()
     {
         if (!IsSplit) return;
-        _link?.Send(IpcMsgType.RejoinRequest);
+        _link?.Send(IpcMsgType.RejoinDismiss);
         RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.Aborted);
     }
 
     private static Action _onRejoinApplied;
 
-    internal static void RequestRejoin(Action onApplied = null)
+    internal static void RequestRejoin(FadeProcess curtain, Action onApplied = null)
     {
         if (!IsSplit || _rejoinPending || _link == null) return;
         _rejoinPending = true;
+        _rejoinCurtainClosed = curtain == null;
+        _rejoinFade = curtain;
+        _pendingRejoinSeat = null;
+        _rejoinRequestedAt = Time.unscaledTime;
         _onRejoinApplied = onApplied;
         _link.Send(IpcMsgType.RejoinRequest);
         MelonLogger.Msg("[DualSide] Requested Rejoin from Sidecar");
+    }
+
+    internal static void OnRejoinCurtainClosed()
+    {
+        if (!_rejoinPending) return;
+        _rejoinCurtainClosed = true;
+        TryFinishPendingRejoin();
     }
 
     internal static void SendRemoteInput(int kind, int code, int frames = 3)
@@ -209,12 +224,31 @@ internal static class DualProcessHost
 
         while (_link.TryReceive(out var pkt)) HandlePacket(pkt);
 
+        if (_rejoinDismissDelayFrames > 0)
+        {
+            _rejoinDismissDelayFrames--;
+            if (_rejoinDismissDelayFrames == 0) _link.Send(IpcMsgType.RejoinDismiss);
+        }
+
+        if (_rejoinPending && _rejoinCurtainClosed && Time.unscaledTime - _rejoinRequestedAt > 3.5f)
+        {
+            MelonLogger.Warning("[DualSide] Rejoin timed out waiting for Sidecar payload -> restoring Host curtain");
+            var cb = _onRejoinApplied;
+            var fade = _rejoinFade;
+            _link.Send(IpcMsgType.RejoinDismiss);
+            RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.Aborted, keepFadeOnTop: fade);
+            cb?.Invoke();
+        }
+
         if (_sidecarProc != null && !_sidecarExitLogged && _sidecarProc.HasExited)
         {
             _sidecarExitLogged = true;
             IsSidecarReady = false;
             MelonLogger.Error($"[DualSide] Sidecar process exited unexpectedly (exitCode={_sidecarProc.ExitCode})");
-            if (IsSplit) RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.Aborted);
+            var cb = _rejoinPending ? _onRejoinApplied : null;
+            var fade = _rejoinFade;
+            if (IsSplit) RestoreHostRightMonitor(withCredit: false, DualSideSplitExitReason.Aborted, keepFadeOnTop: fade);
+            cb?.Invoke();
         }
 
         if (IsSidecarReady && !_bootSynced)
@@ -298,6 +332,13 @@ internal static class DualProcessHost
                     break;
 
                 case IpcMsgType.PartReady:
+                    if (_deferHideRightUntilReady && _boxA != null && _right != null && _hiddenA == null)
+                    {
+                        _hiddenA = MakeHidden(_right);
+                        MoveChildrenInOrder(_right, _hiddenA);
+                        _boxA.RightMonitor = _hiddenA;
+                    }
+                    _deferHideRightUntilReady = false;
                     IsPartPending = false;
                     SplitGuards.ClearPartFade();
                     MelonLogger.Msg("[DualSide] Sidecar PartReady confirmed (dual-process split active)");
@@ -344,22 +385,40 @@ internal static class DualProcessHost
     private static void CompleteRejoin(byte[] seatBytes)
     {
         if (!IsSplit || !_rejoinPending) return;
+        _pendingRejoinSeat = seatBytes;
+        TryFinishPendingRejoin();
+    }
+
+    private static void TryFinishPendingRejoin()
+    {
+        if (!IsSplit || !_rejoinPending || !_rejoinCurtainClosed || _pendingRejoinSeat == null) return;
+        var seatBytes = _pendingRejoinSeat;
         var cb = _onRejoinApplied;
+        var fade = _rejoinFade;
+        _pendingRejoinSeat = null;
         _onRejoinApplied = null;
+        _rejoinFade = null;
+
         SideSnapshot.ApplySeat(seatBytes, seat: 1, overwriteScalars: false);
-        RestoreHostRightMonitor(withCredit: true, DualSideSplitExitReason.Rejoined);
+        RestoreHostRightMonitor(withCredit: true, DualSideSplitExitReason.Rejoined, keepFadeOnTop: fade);
         Tell(_boxA, ProcessType.CommonProcess, 20000);
         Tell(_boxA, ProcessType.PleaseWaitProcess, 20006);
+        // Wait 2 rendered frames so Host's closed right curtain is presented before Sidecar hides its overlay.
+        _rejoinDismissDelayFrames = 2;
         MelonLogger.Msg("[DualSide] Rejoined 2P credit back into Host");
         cb?.Invoke();
     }
 
-    private static void RestoreHostRightMonitor(bool withCredit, DualSideSplitExitReason reason)
+    private static void RestoreHostRightMonitor(bool withCredit, DualSideSplitExitReason reason, FadeProcess keepFadeOnTop = null)
     {
         var wasSplit = IsSplit;
         IsSplit = false;
         IsPartPending = false;
+        _deferHideRightUntilReady = false;
         _rejoinPending = false;
+        _rejoinCurtainClosed = false;
+        _rejoinFade = null;
+        _pendingRejoinSeat = null;
         _pendingSideEndedRestore = false;
         _onRejoinApplied = null;
         PeerState = null;
@@ -375,14 +434,27 @@ internal static class DualProcessHost
             _boxA.RightMonitor = _right;
             if (_hiddenA != null)
             {
-                for (var i = _hiddenA.childCount - 1; i >= 0; i--)
-                    _hiddenA.GetChild(i).SetParent(_right, false);
+                MoveChildrenInOrder(_hiddenA, _right);
                 Object.Destroy(_hiddenA.gameObject);
             }
+            var rightCurtain = SideChoice.GetCurtainMonitor(keepFadeOnTop, 1);
+            if (rightCurtain != null && rightCurtain.parent == _right)
+                rightCurtain.SetAsLastSibling();
         }
         _hiddenA = null;
         if (!withCredit) GameHandles.EmptySeat(1);
         if (wasSplit) DualSideApi.RaiseSplitExited(reason);
+    }
+
+    private static void MoveChildrenInOrder(Transform src, Transform dst, Transform skip = null)
+    {
+        var idx = 0;
+        while (idx < src.childCount)
+        {
+            var child = src.GetChild(idx);
+            if (child == skip) { idx++; continue; }
+            child.SetParent(dst, false);
+        }
     }
 
     private static void SendHostHeartbeat()

@@ -23,7 +23,8 @@ internal enum IpcMsgType : byte
     AimeControl = 14,
     AimeState = 15,
     CreditPayRequest = 16,
-    CreditPayResponse = 17
+    CreditPayResponse = 17,
+    RejoinDismiss = 18
 }
 
 internal readonly struct IpcPacket(IpcMsgType type, byte[] payload)
