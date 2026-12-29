@@ -41,6 +41,9 @@ internal static class NativeAudioBridge
         internal ulong SidecarCallbacks;
         internal ulong MixUnderruns;
         internal ulong MixOverruns;
+        internal uint HostDefPeriodFrames;
+        internal uint HostMinPeriodFrames;
+        internal uint HostPollTuned;
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -178,7 +181,7 @@ internal static class NativeAudioBridge
         var mode = st.IsExclusive != 0 ? "Exclusive" : "Shared";
         var hAvg = st.HostCallbacks > 0 ? st.HostFrameClock / st.HostCallbacks : 0;
         var sAvg = st.SidecarCallbacks > 0 ? st.SidecarFrameClock / st.SidecarCallbacks : 0;
-        Log($"NativeAudioBridge[{tag}]: hostReady={st.HostReady} mode={mode} flags=0x{st.HostStreamFlags:X} host={st.Channels}ch/{st.SampleRate}Hz/{st.BitsPerSample}b({Enc(st.Encoding)}) sc={st.SidecarChannels}ch/{st.SidecarSampleRate}Hz/{st.SidecarBitsPerSample}b({Enc(st.SidecarEncoding)}) buf={st.BufferFrames} period={st.PeriodFrames} shMin={st.SharedMinPeriodFrames} hAvg={hAvg} sAvg={sAvg} hFrm={st.HostFrameClock} sFrm={st.SidecarFrameClock} hostCb={st.HostCallbacks} scCb={st.SidecarCallbacks} under={st.MixUnderruns} over={st.MixOverruns}");
+        Log($"NativeAudioBridge[{tag}]: hostReady={st.HostReady} mode={mode} flags=0x{st.HostStreamFlags:X} host={st.Channels}ch/{st.SampleRate}Hz/{st.BitsPerSample}b({Enc(st.Encoding)}) sc={st.SidecarChannels}ch/{st.SidecarSampleRate}Hz/{st.SidecarBitsPerSample}b({Enc(st.SidecarEncoding)}) buf={st.BufferFrames} period={st.PeriodFrames} shMin={st.SharedMinPeriodFrames} defP={st.HostDefPeriodFrames} minP={st.HostMinPeriodFrames} tuned={st.HostPollTuned} hAvg={hAvg} sAvg={sAvg} hFrm={st.HostFrameClock} sFrm={st.SidecarFrameClock} hostCb={st.HostCallbacks} scCb={st.SidecarCallbacks} under={st.MixUnderruns} over={st.MixOverruns}");
     }
 
     private static bool EnsureLoaded()

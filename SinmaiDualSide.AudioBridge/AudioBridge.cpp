@@ -68,6 +68,9 @@ struct alignas(64) SharedAudioHeader {
     int64_t  hostPeriodHns;
     uint32_t hostStreamFlags;
     uint32_t hostSharedMinPeriodFrames;
+    uint32_t hostDefPeriodFrames;
+    uint32_t hostMinPeriodFrames;
+    uint32_t hostPollTuned; // 0=untuned, 1=tuned low-latency, 2=fallback to original
     uint32_t hostFormatBytes;
     uint8_t  hostFormatRaw[64]; // WAVEFORMATEXTENSIBLE (40B)
 
@@ -118,6 +121,9 @@ struct AudioBridgeStatus {
     uint64_t sidecarCallbacks;
     uint64_t mixUnderruns;
     uint64_t mixOverruns;
+    uint32_t hostDefPeriodFrames;
+    uint32_t hostMinPeriodFrames;
+    uint32_t hostPollTuned;
 };
 
 static bool g_initialized = false;
@@ -493,7 +499,13 @@ private:
 
 class HostAudioClient final : public ComWrapper<IAudioClient> {
 public:
-    using ComWrapper::ComWrapper;
+    HostAudioClient(IAudioClient* real, IMMDevice* parentDevice, DWORD clsCtx)
+        : ComWrapper(real), _parentDevice(parentDevice), _clsCtx(clsCtx) {
+        if (_parentDevice) _parentDevice->AddRef();
+    }
+    ~HostAudioClient() override {
+        if (_parentDevice) _parentDevice->Release();
+    }
 
     HRESULT STDMETHODCALLTYPE Initialize(
         AUDCLNT_SHAREMODE ShareMode,
@@ -516,7 +528,61 @@ public:
             }
         }
 
-        HRESULT hr = _real->Initialize(ShareMode, StreamFlags, hnsBufferDuration, hnsPeriodicity, pFormat, AudioSessionGuid);
+        REFERENCE_TIME defP = 0, minP = 0;
+        _real->GetDevicePeriod(&defP, &minP);
+
+        HRESULT hr = E_FAIL;
+        REFERENCE_TIME usedBuf = hnsBufferDuration;
+        REFERENCE_TIME usedPeriod = hnsPeriodicity;
+        uint32_t pollTuned = 0;
+        bool triedLowLatency = false;
+
+        // Shrink Exclusive Timer-Driven polling buffers (e.g. CRI's default 16ms/period=0) toward 4ms period / 8ms buffer.
+        if (ShareMode == AUDCLNT_SHAREMODE_EXCLUSIVE && StreamFlags == 0 && hnsPeriodicity == 0
+            && pFormat != nullptr && pFormat->nSamplesPerSec > 0 && defP > 0 && minP > 0) {
+            constexpr REFERENCE_TIME kTargetPollPeriodHns = 40000; // 4.0ms
+            REFERENCE_TIME targetPer = std::max<REFERENCE_TIME>(kTargetPollPeriodHns, minP);
+            if (targetPer < defP) {
+                triedLowLatency = true;
+                REFERENCE_TIME tryBuf = targetPer * 2;
+                REFERENCE_TIME tryPer = targetPer;
+                hr = _real->Initialize(ShareMode, StreamFlags, tryBuf, tryPer, pFormat, AudioSessionGuid);
+                if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+                    UINT32 alignedFrames = 0;
+                    if (SUCCEEDED(_real->GetBufferSize(&alignedFrames)) && alignedFrames > 0) {
+                        REFERENCE_TIME alignedBuf = static_cast<REFERENCE_TIME>(
+                            (10000000ULL * alignedFrames + pFormat->nSamplesPerSec / 2u) / pFormat->nSamplesPerSec);
+                        if (alignedBuf > 0 && (hnsBufferDuration <= 0 || alignedBuf < hnsBufferDuration) && RefreshClient()) {
+                            tryBuf = alignedBuf;
+                            tryPer = std::min<REFERENCE_TIME>(targetPer, alignedBuf);
+                            hr = _real->Initialize(ShareMode, StreamFlags, tryBuf, tryPer, pFormat, AudioSessionGuid);
+                            if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED && targetPer < alignedBuf && RefreshClient()) {
+                                tryBuf = alignedBuf;
+                                tryPer = alignedBuf;
+                                hr = _real->Initialize(ShareMode, StreamFlags, tryBuf, tryPer, pFormat, AudioSessionGuid);
+                            }
+                        }
+                    }
+                }
+                if (SUCCEEDED(hr)) {
+                    pollTuned = 1u;
+                    usedBuf = tryBuf;
+                    usedPeriod = tryPer;
+                } else {
+                    // Restore a clean IAudioClient before lossless fallback to CRI's original parameters.
+                    RefreshClient();
+                    pollTuned = 2u;
+                    usedBuf = hnsBufferDuration;
+                    usedPeriod = hnsPeriodicity;
+                    hr = _real->Initialize(ShareMode, StreamFlags, hnsBufferDuration, hnsPeriodicity, pFormat, AudioSessionGuid);
+                }
+            }
+        }
+
+        if (!triedLowLatency) {
+            hr = _real->Initialize(ShareMode, StreamFlags, hnsBufferDuration, hnsPeriodicity, pFormat, AudioSessionGuid);
+        }
+
         if (SUCCEEDED(hr) && g_shm && pFormat) {
             UINT32 sharedMinFrames = 0;
             IAudioClient3* ac3 = nullptr;
@@ -534,13 +600,19 @@ public:
 
             UINT32 bufFrames = 0;
             _real->GetBufferSize(&bufFrames);
-            REFERENCE_TIME defP = 0, minP = 0;
-            _real->GetDevicePeriod(&defP, &minP);
+            if (defP <= 0 || minP <= 0) {
+                _real->GetDevicePeriod(&defP, &minP);
+            }
 
-            REFERENCE_TIME effPeriod = hnsPeriodicity > 0 ? hnsPeriodicity : (ShareMode == AUDCLNT_SHAREMODE_EXCLUSIVE ? (hnsBufferDuration > 0 ? hnsBufferDuration : minP) : defP);
+            auto hnsToFrames = [pFormat](REFERENCE_TIME hns) -> uint32_t {
+                if (hns <= 0 || pFormat->nSamplesPerSec == 0) return 0u;
+                return static_cast<uint32_t>((static_cast<uint64_t>(hns) * pFormat->nSamplesPerSec + 5000000ULL) / 10000000ULL);
+            };
+
+            REFERENCE_TIME effPeriod = usedPeriod > 0 ? usedPeriod : (ShareMode == AUDCLNT_SHAREMODE_EXCLUSIVE ? (usedBuf > 0 ? usedBuf : minP) : defP);
             if (effPeriod <= 0) effPeriod = 100000;
 
-            uint32_t pFrames = static_cast<uint32_t>((static_cast<uint64_t>(effPeriod) * pFormat->nSamplesPerSec + 5000000ULL) / 10000000ULL);
+            uint32_t pFrames = hnsToFrames(effPeriod);
             if (pFrames == 0) pFrames = bufFrames > 0 ? bufFrames : 480;
             if (bufFrames > 0 && pFrames > bufFrames) pFrames = bufFrames;
 
@@ -555,6 +627,9 @@ public:
             g_shm->hostPeriodHns = effPeriod;
             g_shm->hostStreamFlags = StreamFlags;
             g_shm->hostSharedMinPeriodFrames = sharedMinFrames;
+            g_shm->hostDefPeriodFrames = hnsToFrames(defP);
+            g_shm->hostMinPeriodFrames = hnsToFrames(minP);
+            g_shm->hostPollTuned = pollTuned;
             uint32_t fmtBytes = static_cast<uint32_t>(sizeof(WAVEFORMATEX) + pFormat->cbSize);
             if (fmtBytes > sizeof(g_shm->hostFormatRaw)) fmtBytes = sizeof(g_shm->hostFormatRaw);
             g_shm->hostFormatBytes = fmtBytes;
@@ -589,6 +664,23 @@ public:
         }
         return hr;
     }
+
+private:
+    bool RefreshClient() {
+        if (!_parentDevice) return false;
+        IAudioClient* fresh = nullptr;
+        HRESULT hr = _parentDevice->Activate(__uuidof(IAudioClient), _clsCtx, nullptr, reinterpret_cast<void**>(&fresh));
+        if (SUCCEEDED(hr) && fresh != nullptr) {
+            _real->Release();
+            _real = fresh;
+            return true;
+        }
+        if (fresh) fresh->Release();
+        return false;
+    }
+
+    IMMDevice* _parentDevice;
+    DWORD _clsCtx;
 };
 
 class HostDevice final : public ComWrapper<IMMDevice, true> {
@@ -600,7 +692,8 @@ public:
         HRESULT hr = _real->Activate(iid, dwClsCtx, pActivationParams, ppInterface);
         if (SUCCEEDED(hr) && IsEqualIID(iid, __uuidof(IAudioClient)) && *ppInterface) {
             auto* realClient = static_cast<IAudioClient*>(*ppInterface);
-            *ppInterface = static_cast<IAudioClient*>(new HostAudioClient(realClient));
+            // Pass the underlying real IMMDevice* (_real), never `this`, to avoid recursive wrapping.
+            *ppInterface = static_cast<IAudioClient*>(new HostAudioClient(realClient, _real, dwClsCtx));
             realClient->Release();
         }
         return hr;
@@ -1346,6 +1439,9 @@ __declspec(dllexport) int __cdecl AudioBridge_GetStatus(AudioBridgeStatus* outSt
         outStatus->sidecarCallbacks = g_shm->sidecarCallbacks.load(std::memory_order_relaxed);
         outStatus->mixUnderruns = g_shm->mixUnderruns.load(std::memory_order_relaxed);
         outStatus->mixOverruns = g_shm->mixOverruns.load(std::memory_order_relaxed);
+        outStatus->hostDefPeriodFrames = g_shm->hostDefPeriodFrames;
+        outStatus->hostMinPeriodFrames = g_shm->hostMinPeriodFrames;
+        outStatus->hostPollTuned = g_shm->hostPollTuned;
     }
     return 1;
 }
