@@ -42,6 +42,10 @@ static constexpr uint32_t kMaxBlockAlign = 32u; // up to 8ch * 4B
 static constexpr uint32_t kRingBytes = kRingCapacityFrames * kMaxBlockAlign;
 static constexpr uint32_t kMinRingLeadFrames = 192u; // 4.0ms @ 48kHz
 
+static inline uint32_t CalcRingLeadFrames(uint32_t sampleRate) {
+    return std::max<uint32_t>(kMinRingLeadFrames, sampleRate / 250u);
+}
+
 enum SampleEncoding : uint32_t {
     kEncUnknown = 0,
     kEncFloat32 = 1,
@@ -314,9 +318,10 @@ static void MixFromRingBuffer(uint8_t* dst, uint32_t numFrames, DWORD* flags) {
     uint64_t r = g_shm->readFrame.load(std::memory_order_relaxed);
     uint64_t avail = (w > r) ? (w - r) : 0;
 
-    // Maintain a tight, fixed prime cushion (~4ms @ 48kHz for sub-period callbacks, or 2x burst)
+    // Maintain a tight, fixed prime cushion (~4ms for sub-period callbacks, or 2x burst)
     // so scheduling jitter between Host and Sidecar never causes audible underrun clicks.
-    const uint64_t targetLead = std::min<uint64_t>(1024ULL, std::max<uint64_t>(kMinRingLeadFrames, static_cast<uint64_t>(numFrames) * 2ULL));
+    const uint32_t ringLeadFrames = CalcRingLeadFrames(g_shm->hostSampleRate);
+    const uint64_t targetLead = std::min<uint64_t>(1024ULL, std::max<uint64_t>(ringLeadFrames, static_cast<uint64_t>(numFrames) * 2ULL));
     if (!g_mixPrimed) {
         if (avail < targetLead) return;
         if (avail > targetLead * 2ULL) {
@@ -456,6 +461,10 @@ protected:
 class HostAudioRenderClient final : public ComWrapper<IAudioRenderClient, true> {
 public:
     using ComWrapper::ComWrapper;
+    ~HostAudioRenderClient() override {
+        delete[] _delayBuf;
+        delete[] _scratch;
+    }
 
     HRESULT STDMETHODCALLTYPE GetBuffer(UINT32 NumFramesRequested, BYTE** ppData) override {
         HRESULT hr = _real->GetBuffer(NumFramesRequested, ppData);
@@ -472,6 +481,8 @@ public:
     HRESULT STDMETHODCALLTYPE ReleaseBuffer(UINT32 NumFramesWritten, DWORD dwFlags) override {
         BoostAudioThreadOnce(_renderThreadBoosted);
         if (_lastBuf && NumFramesWritten > 0 && NumFramesWritten <= _lastFrames) {
+            // Delay Host PCM by Sidecar's ring lead before mixing so unsplit, split 1P, and split 2P match latency.
+            DelayHostFrames(_lastBuf, NumFramesWritten, &dwFlags);
             MixFromRingBuffer(_lastBuf, NumFramesWritten, &dwFlags);
         }
         _lastBuf = nullptr;
@@ -492,9 +503,65 @@ public:
     }
 
 private:
+    void DelayHostFrames(uint8_t* buf, uint32_t numFrames, DWORD* flags) {
+        if (!g_shm || !buf || numFrames == 0) return;
+        const uint32_t blockAlign = g_shm->hostBlockAlign;
+        const uint32_t sampleRate = g_shm->hostSampleRate;
+        if (blockAlign == 0 || sampleRate == 0) return;
+
+        const uint32_t delayFrames = CalcRingLeadFrames(sampleRate);
+        if (!_delayBuf || _delayFrames != delayFrames || _delayBlockAlign != blockAlign) {
+            delete[] _delayBuf;
+            delete[] _scratch;
+            const size_t bytes = static_cast<size_t>(delayFrames) * blockAlign;
+            _delayBuf = new uint8_t[bytes]();
+            _scratch = new uint8_t[bytes]();
+            _delayFrames = delayFrames;
+            _delayBlockAlign = blockAlign;
+            _silentTailFrames = delayFrames;
+        }
+
+        const bool inputSilent = (flags && (*flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0);
+        if (inputSilent && _silentTailFrames >= delayFrames) return;
+
+        const size_t align = blockAlign;
+        const size_t delayBytes = static_cast<size_t>(delayFrames) * align;
+        if (numFrames >= delayFrames) {
+            const size_t shiftBytes = static_cast<size_t>(numFrames - delayFrames) * align;
+            if (inputSilent) {
+                std::memset(_scratch, 0, delayBytes);
+                std::memset(buf + delayBytes, 0, shiftBytes);
+            } else {
+                std::memcpy(_scratch, buf + shiftBytes, delayBytes);
+                std::memmove(buf + delayBytes, buf, shiftBytes);
+            }
+            std::memcpy(buf, _delayBuf, delayBytes);
+            std::memcpy(_delayBuf, _scratch, delayBytes);
+        } else {
+            const size_t numBytes = static_cast<size_t>(numFrames) * align;
+            const size_t remainBytes = static_cast<size_t>(delayFrames - numFrames) * align;
+            if (inputSilent) {
+                std::memset(_scratch, 0, numBytes);
+            } else {
+                std::memcpy(_scratch, buf, numBytes);
+            }
+            std::memcpy(buf, _delayBuf, numBytes);
+            std::memmove(_delayBuf, _delayBuf + numBytes, remainBytes);
+            std::memcpy(_delayBuf + remainBytes, _scratch, numBytes);
+        }
+
+        if (flags) *flags &= ~static_cast<DWORD>(AUDCLNT_BUFFERFLAGS_SILENT);
+        _silentTailFrames = inputSilent ? std::min<uint32_t>(delayFrames, _silentTailFrames + numFrames) : 0u;
+    }
+
     std::atomic<bool> _renderThreadBoosted{false};
     BYTE* _lastBuf = nullptr;
     UINT32 _lastFrames = 0;
+    uint8_t* _delayBuf = nullptr;
+    uint8_t* _scratch = nullptr;
+    uint32_t _delayFrames = 0;
+    uint32_t _delayBlockAlign = 0;
+    uint32_t _silentTailFrames = 0;
 };
 
 class HostAudioClient final : public ComWrapper<IAudioClient> {
@@ -830,7 +897,7 @@ public:
         _blockAlign = pFormat->nBlockAlign;
         _encoding = static_cast<uint32_t>(DetectEncoding(pFormat));
 
-        const uint32_t ringLeadFrames = std::max<uint32_t>(kMinRingLeadFrames, _sampleRate / 250u);
+        const uint32_t ringLeadFrames = CalcRingLeadFrames(_sampleRate);
         if (g_shm && g_shm->hostReady.load(std::memory_order_acquire) != 0 && g_shm->hostPeriodFrames > 0) {
             _periodHns = g_shm->hostPeriodHns;
             _periodFrames = g_shm->hostPeriodFrames;
